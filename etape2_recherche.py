@@ -10,6 +10,9 @@ from bs4 import BeautifulSoup
 
 from etape1_session import creer_session, requete
 
+OUTPUT_DIR = Path("outputs")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
 BASE = ("https://www.marchespublics.gov.ma/index.php"
         "?page=entreprise.EntrepriseAdvancedSearch")
 TYPES = {
@@ -102,7 +105,7 @@ def main():
         except Exception as e:  # un type en echec n'arrete pas les autres
             print(f"  ECHEC : {e!r}")
             continue
-        fichier = Path(f"resultats_{t}.html")
+        fichier = OUTPUT_DIR / f"resultats_{t}.html"
         fichier.write_text(html, encoding="utf-8")
         total, refs = resumer(html)
         print(f"  Total annonce par le portail : {total}")
