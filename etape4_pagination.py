@@ -9,6 +9,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
+from controle import PageInattendue, controler, sans_resultat
 from etape1_session import creer_session, requete
 from etape2_recherche import TYPES, lire_formulaire, rechercher
 from etape3_parse import lire_page
@@ -44,6 +45,7 @@ def etat_page(html: str) -> dict:
 def page_suivante(session, html: str, url: str, cible: int) -> str:
     # Methode 1 : la fleche "suivant"
     suite = envoyer(session, html, url, {"PRADO_POSTBACK_TARGET": R + "PagerTop$ctl2"})
+    controler(suite, f"page{cible}")
     if etat_page(suite)["page"] == cible:
         return suite
     # Methode 2 (secours) : saisir le numero de page
@@ -53,7 +55,7 @@ def page_suivante(session, html: str, url: str, cible: int) -> str:
         "PRADO_POSTBACK_TARGET": R + "DefaultButtonTop",
     })
     if etat_page(suite)["page"] != cible:
-        raise RuntimeError(f"impossible d'atteindre la page {cible}")
+        raise PageInattendue(f"impossible d'atteindre la page {cible}")
     return suite
 
 
@@ -61,9 +63,13 @@ def parcourir(session, type_annonce: str, jour: str, max_pages: int):
     """Produit (numero, etat, annonces) page par page. max_pages=0 : toutes."""
     url = TYPES[type_annonce]
     html = rechercher(session, type_annonce, jour)
+    controler(html, f"{type_annonce}_recherche")
     etat = etat_page(html)
     if etat["total"] is None:
-        raise RuntimeError("compteur absent : aucun resultat ou page inattendue")
+        if sans_resultat(html):  # le portail dit explicitement "aucun resultat"
+            yield 1, {"page": 1, "pages": 1, "total": 0}, []
+            return
+        raise PageInattendue("compteur de resultats absent")
 
     if etat["total"] > 10:  # passer de 10 a 50 resultats par page
         html = envoyer(session, html, url, {
@@ -71,8 +77,9 @@ def parcourir(session, type_annonce: str, jour: str, max_pages: int):
             R + "listePageSizeBottom": "50",
             "PRADO_POSTBACK_TARGET": R + "listePageSizeTop",
         })
+        controler(html, f"{type_annonce}_taille_page")
         if len(lire_page(html, type_annonce)) <= 10:
-            raise RuntimeError("passage a 50 resultats sans effet")
+            raise PageInattendue("passage a 50 resultats sans effet")
         etat = etat_page(html)
 
     numero = 1
@@ -82,6 +89,7 @@ def parcourir(session, type_annonce: str, jour: str, max_pages: int):
             return
         numero += 1
         html = page_suivante(session, html, url, numero)
+        controler(html, f"{type_annonce}_page{numero}")
         etat = etat_page(html)
 
 
@@ -118,4 +126,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main() 
+    main()

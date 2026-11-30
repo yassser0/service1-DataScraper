@@ -1,11 +1,13 @@
 """Collecte complete des 5 categories : portail -> nettoyage -> MongoDB -> Excel."""
 import argparse
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import Workbook
 
+from controle import classer
 from etape1_session import creer_session
 from etape2_recherche import TYPES
 from etape4_pagination import parcourir
@@ -15,18 +17,21 @@ from etape9_export_excel import ajouter_feuille
 
 
 def collecter(type_annonce: str, jour: str, max_pages: int):
-    """Lit les pages du portail. Retourne (annonces nettoyees, erreur ou None)."""
-    annonces = {}
+    """Lit les pages du portail. Retourne (annonces, total portail, attendues, erreur)."""
+    annonces, total, attendues = {}, None, None
     try:
         for numero, etat, lignes in parcourir(creer_session(), type_annonce, jour, max_pages):
+            total = etat["total"]
+            # AO : on lit tout. Autres : seulement max_pages pages de 50.
+            attendues = total if not max_pages else min(total or 0, max_pages * 50)
             for brute in lignes:
                 propre = nettoyer(brute)
                 annonces[propre["cle"]] = propre  # sans doublon
-            print(f"   page {numero}/{etat['pages']} : {len(annonces)} annonces "
-                  f"(total portail : {etat['total']})")
-        return list(annonces.values()), None
+            print(f"   [{type_annonce}] page {numero}/{etat['pages']} : {len(annonces)} annonces "
+                  f"(total portail : {total})")
+        return list(annonces.values()), total, attendues, None
     except Exception as e:  # on garde ce qui a deja ete lu
-        return list(annonces.values()), repr(e)
+        return list(annonces.values()), total, attendues, e
 
 
 def exporter(db, type_annonce: str, cles: list, horodatage: str):
@@ -51,38 +56,61 @@ def main():
                     help="date de mise en ligne des AO (jj/mm/aaaa)")
     ap.add_argument("--categories", default=",".join(TYPES),
                     help="ex. AO,PV (par defaut : toutes)")
+    ap.add_argument("--workers", type=int, default=4,
+                    help="categories collectees en parallele (1 a 5, defaut 4)")
     args = ap.parse_args()
     categories = [c.strip().upper() for c in args.categories.split(",") if c.strip()]
     inconnues = set(categories) - set(TYPES)
     if inconnues:
         ap.error(f"categories inconnues : {sorted(inconnues)}")
+    if not 1 <= args.workers <= 5:
+        ap.error("--workers doit etre entre 1 et 5")
 
     debut = time.perf_counter()
     db = connecter()  # verifie MongoDB AVANT de lancer le scraping
     horodatage = f"{datetime.now():%Y-%m-%d_%Hh%M}"
     bilan = []
-    for t in categories:
-        print(f"\n=== {t} ===")
+
+    def tache(t):
         t0 = time.perf_counter()
-        annonces, erreur = collecter(t, args.jour, 0 if t == "AO" else args.pages)
-        stats = {"nouvelles": 0, "modifiees": 0, "inchangees": 0}
-        fichier = "-"
-        if annonces:
-            stats = enregistrer(db, annonces, t)
-            fichier = exporter(db, t, [a["cle"] for a in annonces], horodatage)
-            print(f"   MongoDB : {stats}")
-            print(f"   Excel   : {fichier}")
-        if erreur:
-            print(f"   ARRET : {erreur}")
-        bilan.append((t, len(annonces), stats, time.perf_counter() - t0, erreur))
-        time.sleep(2)  # pause entre deux categories
+        resultat = collecter(t, args.jour, 0 if t == "AO" else args.pages)
+        return (t, *resultat, time.perf_counter() - t0)
+
+    print(f"Collecte de {', '.join(categories)} avec {args.workers} worker(s)")
+    # Chaque worker a sa propre session : les categories avancent en parallele.
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        futurs = []
+        for i, t in enumerate(categories):
+            if 0 < i < args.workers:
+                time.sleep(1)  # demarrages decales : pas de rafale au debut
+            futurs.append(pool.submit(tache, t))
+        # MongoDB et Excel dans le fil principal, des qu'une categorie est finie
+        for futur in as_completed(futurs):
+            t, annonces, total, attendues, erreur, duree = futur.result()
+            stats = {"nouvelles": 0, "modifiees": 0, "inchangees": 0}
+            print(f"\n=== {t} termine ({len(annonces)} annonces, {duree:.0f} s) ===")
+            if annonces:
+                stats = enregistrer(db, annonces, t)
+                fichier = exporter(db, t, [a["cle"] for a in annonces], horodatage)
+                print(f"   MongoDB : {stats}")
+                print(f"   Excel   : {fichier}")
+            if erreur:
+                print(f"   ARRET : {erreur!r}")
+            etat = classer(erreur)
+            if etat == "OK" and attendues is not None and len(annonces) < attendues:
+                etat = f"MANQUANTES ({attendues - len(annonces)})"
+            bilan.append((t, len(annonces), attendues, stats, duree, etat))
+    bilan.sort(key=lambda ligne: categories.index(ligne[0]))
 
     print("\n=========== BILAN ===========")
-    print(f"{'Cat.':5}{'lues':>7}{'nouv.':>7}{'modif.':>8}{'inch.':>7}{'durée':>8}  état")
-    for t, n, s, duree, erreur in bilan:
-        etat = "OK" if not erreur else "INCOMPLET"
-        print(f"{t:5}{n:>7}{s['nouvelles']:>7}{s['modifiees']:>8}{s['inchangees']:>7}"
-              f"{duree:>7.0f}s  {etat}")
+    print(f"{'Cat.':5}{'lues':>7}{'attendues':>11}{'nouv.':>7}{'modif.':>8}{'inch.':>7}"
+          f"{'durée':>8}  état")
+    for t, n, attendues, s, duree, etat in bilan:
+        attendu = "?" if attendues is None else attendues
+        print(f"{t:5}{n:>7}{attendu:>11}{s['nouvelles']:>7}{s['modifiees']:>8}"
+              f"{s['inchangees']:>7}{duree:>7.0f}s  {etat}")
+    if any(ligne[5].startswith("BLOQUE") for ligne in bilan):
+        print("\n!! Le portail refuse des requetes : reduisez --workers et attendez avant de relancer.")
     print(f"Durée totale : {time.perf_counter() - debut:.0f} s")
     print(f"Total en base : {db.annonces.count_documents({})} annonces")
 
