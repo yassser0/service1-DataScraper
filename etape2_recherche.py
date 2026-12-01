@@ -10,9 +10,6 @@ from bs4 import BeautifulSoup
 
 from etape1_session import creer_session, requete
 
-OUTPUT_DIR = Path("outputs")
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
 BASE = ("https://www.marchespublics.gov.ma/index.php"
         "?page=entreprise.EntrepriseAdvancedSearch")
 TYPES = {
@@ -23,6 +20,8 @@ TYPES = {
     "RA": BASE + "&AvisRapportAchevement",    # rapports d'achevement
 }
 P = "ctl0$CONTENU_PAGE$AdvancedSearch$"
+# Code du "Type d'annonce" attendu dans le formulaire de chaque categorie
+CODES = {"AO": "3", "PV": "5", "RD": "4", "DR": "8", "RA": "6"}
 
 
 def lire_formulaire(html: str, url: str):
@@ -53,18 +52,46 @@ def lire_formulaire(html: str, url: str):
     return urljoin(url, form.get("action") or url), data
 
 
-def rechercher(session, type_annonce: str, jour: str) -> str:
+def cible_lien(html: str, texte: str):
+    """Cible PRADO du lien dont le texte est donne (ex. 'Modifier ma recherche')."""
+    soup = BeautifulSoup(html, "html.parser")
+    for lien in soup.find_all("a", id=True):
+        if texte.lower() in " ".join(lien.get_text().split()).lower():
+            m = re.search(r"'ID':\"%s\",'EventTarget':\"([^\"]+)\"" % re.escape(lien["id"]), html)
+            if m:
+                return m.group(1)
+    return None
+
+
+def rechercher(session, type_annonce: str, jour: str, filtrer_date=None) -> str:
     """Retourne le HTML de la page 1 des resultats.
 
-    PV, RD, DR, RA : l'adresse affiche directement la liste (pas de filtre date).
-    AO : l'adresse affiche un formulaire, qu'on envoie avec la date.
+    filtrer_date=True : seulement les annonces mises en ligne le jour donne (jj/mm/aaaa).
+    Par defaut : filtre pour AO ; liste complete pour PV, RD, DR, RA.
     """
+    if filtrer_date is None:
+        filtrer_date = type_annonce == "AO"
     url = TYPES[type_annonce]
     html = requete(session, "GET", url).text
-    if type_annonce != "AO":
+    if not filtrer_date:
         return html
 
+    total_sans_filtre = None
+    if type_annonce != "AO":
+        # PV, RD, DR, RA : l'adresse affiche la liste ; on clique "Modifier ma recherche"
+        total_sans_filtre = resumer(html)[0]
+        cible = cible_lien(html, "Modifier ma recherche")
+        if cible is None:
+            raise RuntimeError("lien 'Modifier ma recherche' introuvable")
+        action, data = lire_formulaire(html, url)
+        data["PRADO_POSTBACK_TARGET"] = cible
+        time.sleep(1)
+        html = requete(session, "POST", action, data=data, headers={"Referer": url}).text
+
     action, data = lire_formulaire(html, url)
+    type_choisi = data.get(P + "annonceType")
+    if type_choisi is not None and type_choisi != CODES[type_annonce]:
+        raise RuntimeError(f"formulaire du type {type_choisi}, attendu {CODES[type_annonce]}")
     debut = P + "dateMiseEnLigneCalculeStart"
     fin = P + "dateMiseEnLigneCalculeEnd"
     if debut not in data or fin not in data:
@@ -79,7 +106,11 @@ def rechercher(session, type_annonce: str, jour: str) -> str:
     data[bouton] = "Lancer la recherche"
     data["PRADO_POSTBACK_TARGET"] = bouton
     time.sleep(1)
-    return requete(session, "POST", action, data=data, headers={"Referer": url}).text
+    resultat = requete(session, "POST", action, data=data, headers={"Referer": url}).text
+    # Controle : avec le filtre, le total doit etre plus petit que la liste complete
+    if total_sans_filtre and resumer(resultat)[0] == total_sans_filtre:
+        raise RuntimeError(f"filtre par date ignore par le portail ({total_sans_filtre} resultats)")
+    return resultat
 
 
 def resumer(html: str):
@@ -105,7 +136,7 @@ def main():
         except Exception as e:  # un type en echec n'arrete pas les autres
             print(f"  ECHEC : {e!r}")
             continue
-        fichier = OUTPUT_DIR / f"resultats_{t}.html"
+        fichier = Path(f"resultats_{t}.html")
         fichier.write_text(html, encoding="utf-8")
         total, refs = resumer(html)
         print(f"  Total annonce par le portail : {total}")

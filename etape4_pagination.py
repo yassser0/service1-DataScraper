@@ -59,10 +59,10 @@ def page_suivante(session, html: str, url: str, cible: int) -> str:
     return suite
 
 
-def parcourir(session, type_annonce: str, jour: str, max_pages: int):
+def parcourir(session, type_annonce: str, jour: str, max_pages: int, filtrer_date=None):
     """Produit (numero, etat, annonces) page par page. max_pages=0 : toutes."""
     url = TYPES[type_annonce]
-    html = rechercher(session, type_annonce, jour)
+    html = rechercher(session, type_annonce, jour, filtrer_date)
     controler(html, f"{type_annonce}_recherche")
     etat = etat_page(html)
     if etat["total"] is None:
