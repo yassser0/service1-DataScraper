@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
-
+from zoneinfo import ZoneInfo
 from openpyxl import Workbook
 
 from collecte import collecter
@@ -23,8 +23,7 @@ from etape9_export_excel import ajouter_feuille
 
 PAUSE_MAX = 30 * 60  # en cas de blocage, on espace les cycles jusqu'a 30 min
 log = logging.getLogger("temps_reel")
-
-
+MAROC = ZoneInfo("Africa/Casablanca")
 def configurer_journal():
     Path("outputs").mkdir(exist_ok=True)
     format_ = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
@@ -41,24 +40,33 @@ def configurer_journal():
 
 
 def exporter_nouveautes(db, debut_cycle: datetime, horodatage: str) -> dict:
-    """Un Excel par categorie, uniquement pour les annonces detectees pendant ce cycle."""
+    """Un seul Excel par categorie et par jour : nouveautes_AO_2026-12-01.xlsx.
+
+    Il est reecrit a chaque cycle qui trouve du nouveau et contient toutes les
+    annonces detectees depuis minuit (les plus recentes en haut).
+    """
+    maintenant = datetime.now(MAROC)
+    minuit = maintenant.replace(hour=0, minute=0, second=0, microsecond=0)
     compte = {}
     for t in TYPES:
-        nouvelles = list(db.annonces.find(
-            {"type": t, "premiere_vue": {"$gte": debut_cycle}}, {"_id": 0}))
+        nouvelles = db.annonces.count_documents({"type": t, "premiere_vue": {"$gte": debut_cycle}})
         if not nouvelles:
             continue
+        compte[t] = nouvelles
+        du_jour = list(db.annonces.find({"type": t, "premiere_vue": {"$gte": minuit}}, {"_id": 0})
+                       .sort("premiere_vue", -1))
         classeur = Workbook()
         classeur.remove(classeur.active)
-        ajouter_feuille(classeur, t, nouvelles)
+        ajouter_feuille(classeur, t, du_jour)
         dossier = Path("outputs") / t
         dossier.mkdir(parents=True, exist_ok=True)
-        sortie = dossier / f"nouveautes_{t}_{horodatage}.xlsx"
-        classeur.save(sortie)
-        compte[t] = len(nouvelles)
-        log.info(f"   {t} : {len(nouvelles)} nouvelle(s) -> {sortie}")
+        sortie = dossier / f"nouveautes_{t}_{maintenant:%Y-%m-%d}.xlsx"
+        try:
+            classeur.save(sortie)
+            log.info(f"   {t} : {nouvelles} nouvelle(s), {len(du_jour)} depuis minuit -> {sortie}")
+        except PermissionError:  # fichier ouvert dans Excel : on reessaiera au prochain cycle
+            log.warning(f"   {t} : {sortie} est ouvert dans Excel, mis a jour au prochain cycle")
     return compte
-
 
 def cycle(db, taches: list, workers: int) -> tuple[dict, bool]:
     """Collecte toutes les taches (categorie, jour, pages). Retourne (nouvelles, bloque)."""
