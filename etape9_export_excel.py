@@ -2,7 +2,6 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -11,7 +10,6 @@ from openpyxl.utils import get_column_letter
 
 from etape8_mongo import connecter
 
-MAROC = ZoneInfo("Africa/Casablanca")  # gere aussi le changement d'heure
 COULEUR_ENTETE = "7A5C00"  # brun de votre fichier
 # (titre, cle, largeur) : memes colonnes et largeurs que votre fichier
 COLONNES_AO = [
@@ -63,10 +61,10 @@ def ajouter_feuille(classeur, nom: str, annonces: list):
         feuille.column_dimensions[get_column_letter(c)].width = largeur
         for l, annonce in enumerate(annonces, start=2):
             cellule = feuille.cell(row=l, column=c)
-            if cle == "premiere_vue":  # date MongoDB (UTC) -> heure du Maroc
+            if cle == "premiere_vue":  # date MongoDB (UTC) -> heure locale du PC
                 vue = annonce.get(cle)
                 if vue:
-                    cellule.value = vue.astimezone(MAROC).replace(tzinfo=None)
+                    cellule.value = vue.astimezone().replace(tzinfo=None)
                     cellule.number_format = "dd/mm/yyyy hh:mm"
                 continue
             ecrire(cellule, cle, annonce.get(cle))

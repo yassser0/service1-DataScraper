@@ -1,6 +1,7 @@
 """Collecte quasi temps reel : un cycle toutes les N minutes, sans chevauchement.
 
 Chaque cycle : 5 categories en parallele -> MongoDB -> Excel des NOUVELLES annonces.
+Apres minuit : Excel complets de la veille (un par categorie), via export_jour.py.
 Arret propre : Ctrl+C.
 """
 import argparse
@@ -12,7 +13,7 @@ from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
-from zoneinfo import ZoneInfo
+
 from openpyxl import Workbook
 
 from collecte import collecter
@@ -20,11 +21,23 @@ from controle import classer
 from etape2_recherche import TYPES
 from etape8_mongo import connecter, enregistrer
 from etape9_export_excel import ajouter_feuille
+from export_jour import exporter_jour
 
 PAUSE_MAX = 30 * 60  # en cas de blocage, on espace les cycles jusqu'a 30 min
 log = logging.getLogger("temps_reel")
-MAROC = ZoneInfo("Africa/Casablanca")
-def configurer_journal():
+
+
+class VersJournal(io.TextIOBase):
+    """Envoie chaque ligne affichee (ex. "[AO] page 2/6") dans le journal, tout de suite."""
+
+    def write(self, texte):
+        for ligne in texte.splitlines():
+            if ligne.strip():
+                log.debug(ligne.strip())
+        return len(texte)
+
+
+def configurer_journal(details: bool):
     Path("outputs").mkdir(exist_ok=True)
     format_ = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
     fichier = TimedRotatingFileHandler("outputs/journal_temps_reel.log", when="midnight",
@@ -33,7 +46,7 @@ def configurer_journal():
     fichier.setLevel(logging.DEBUG)  # le fichier garde aussi le detail des pages
     console = logging.StreamHandler()
     console.setFormatter(format_)
-    console.setLevel(logging.INFO)
+    console.setLevel(logging.DEBUG if details else logging.INFO)
     log.addHandler(fichier)
     log.addHandler(console)
     log.setLevel(logging.DEBUG)
@@ -45,7 +58,7 @@ def exporter_nouveautes(db, debut_cycle: datetime, horodatage: str) -> dict:
     Il est reecrit a chaque cycle qui trouve du nouveau et contient toutes les
     annonces detectees depuis minuit (les plus recentes en haut).
     """
-    maintenant = datetime.now(MAROC)
+    maintenant = datetime.now().astimezone()  # heure locale du PC
     minuit = maintenant.replace(hour=0, minute=0, second=0, microsecond=0)
     compte = {}
     for t in TYPES:
@@ -68,16 +81,16 @@ def exporter_nouveautes(db, debut_cycle: datetime, horodatage: str) -> dict:
             log.warning(f"   {t} : {sortie} est ouvert dans Excel, mis a jour au prochain cycle")
     return compte
 
+
 def cycle(db, taches: list, workers: int) -> tuple[dict, bool]:
     """Collecte toutes les taches (categorie, jour, pages). Retourne (nouvelles, bloque)."""
     debut_cycle = datetime.now(timezone.utc)
     horodatage = f"{datetime.now():%Y-%m-%d_%Hh%M}"
     bloque = False
 
-    detail = io.StringIO()  # les lignes "page x/y" vont dans le fichier journal seulement
-    with redirect_stdout(detail), ThreadPoolExecutor(max_workers=workers) as pool:
+    # Les lignes "page x/y" vont dans le journal (et a l'ecran avec --details), en direct
+    with redirect_stdout(VersJournal()), ThreadPoolExecutor(max_workers=workers) as pool:
         futurs = {pool.submit(collecter, t, jour, pages): (t, jour) for t, jour, pages in taches}
-    log.debug(detail.getvalue().rstrip())
 
     for futur, (t, jour) in futurs.items():
         annonces, total, attendues, erreur = futur.result()
@@ -97,18 +110,32 @@ def cycle(db, taches: list, workers: int) -> tuple[dict, bool]:
     return exporter_nouveautes(db, debut_cycle, horodatage), bloque
 
 
+def produire_export_jour(db, jour: date, workers: int):
+    """Excel complets d'un jour (AO, PV, RD, DR, RA). Leve une erreur si un export echoue."""
+    log.info(f"Export des annonces du {jour:%d/%m/%Y}...")
+    with redirect_stdout(VersJournal()):
+        bilan = exporter_jour(db, jour, workers)
+    for t, n, pages, etat, methode, fichier in bilan:
+        niveau = logging.INFO if etat == "OK" else logging.WARNING
+        log.log(niveau, f"   {t} : {n} annonce(s), {pages} page(s), {etat} [{methode}] -> {fichier}")
+    if any(ligne[3] != "OK" for ligne in bilan):
+        raise RuntimeError("au moins une categorie incomplete, nouvel essai au prochain cycle")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Collecte quasi temps reel")
     ap.add_argument("--intervalle", type=float, default=2, help="minutes entre deux cycles")
     ap.add_argument("--pages", type=int, default=2, help="pages lues pour PV, RD, DR, RA")
     ap.add_argument("--workers", type=int, default=4, help="1 a 5")
     ap.add_argument("--cycles", type=int, default=0, help="nombre de cycles (0 = sans fin)")
+    ap.add_argument("--details", action="store_true", help="afficher aussi chaque page lue")
     args = ap.parse_args()
 
-    configurer_journal()
+    configurer_journal(args.details)
     intervalle = args.intervalle * 60
     pause = intervalle
     jour_precedent = None
+    export_en_attente = None  # jour dont les Excel complets restent a produire
     db = None  # connexion MongoDB ouverte une fois, reutilisee a chaque cycle
     numero = 0
     log.info(f"Demarrage : un cycle toutes les {args.intervalle:g} min, "
@@ -118,28 +145,31 @@ def main():
             numero += 1
             debut = time.monotonic()
             aujourdhui = date.today()
+            if jour_precedent is not None and jour_precedent != aujourdhui:
+                export_en_attente = jour_precedent  # minuit passe : export de la veille
+                log.info(f"Nouveau jour : Excel du {jour_precedent:%d/%m/%Y} a produire")
+            jour_precedent = aujourdhui
             jour = aujourdhui.strftime("%d/%m/%Y")
             taches = [(t, jour, 0 if t == "AO" else args.pages) for t in TYPES]
-            # Passage de minuit : on relit une derniere fois les AO de la veille
-            if jour_precedent is not None and jour_precedent != aujourdhui:
-                veille = (aujourdhui - timedelta(days=1)).strftime("%d/%m/%Y")
-                taches.append(("AO", veille, 0))
-                log.info(f"Nouveau jour : relecture des AO du {veille}")
+            log.info(f"Cycle {numero} en cours...")
 
             try:
                 if db is None:
                     db = connecter()
                 nouvelles, bloque = cycle(db, taches, args.workers)
-                jour_precedent = aujourdhui  # seulement si le cycle a abouti
                 total = sum(nouvelles.values())
                 resume = ", ".join(f"{t} {n}" for t, n in nouvelles.items()) or "aucune"
                 log.info(f"Cycle {numero} : {total} nouvelle(s) ({resume}) "
                          f"en {time.monotonic() - debut:.0f} s")
+                if export_en_attente and not bloque:
+                    try:
+                        produire_export_jour(db, export_en_attente, args.workers)
+                        export_en_attente = None  # reussi : on ne le refera pas
+                    except Exception as e:
+                        log.warning(f"Export du {export_en_attente:%d/%m/%Y} a refaire : {e!r}")
             except Exception as e:  # ex. MongoDB arrete : on reessaie au cycle suivant
                 bloque = False
                 db = None  # on se reconnectera au cycle suivant
-                if jour_precedent is None:
-                    jour_precedent = aujourdhui
                 log.error(f"Cycle {numero} en echec : {e!r}")
 
             if bloque:  # le portail refuse : on ralentit
