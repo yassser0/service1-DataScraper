@@ -24,9 +24,20 @@ def nom_propre(texte: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", texte).strip("_")[:120] or "fichier"
 
 
-def cle_stockage(type_annonce: str, reference: str, nom_fichier: str) -> str:
-    """Chemin du fichier : AO/72_DR2_2026/dce.zip"""
-    return f"{type_annonce}/{nom_propre(reference)}/{nom_propre(nom_fichier)}"
+def dossier_annonce(type_annonce: str, reference: str, org: str = "", ref_consultation: str = "") -> str:
+    """Dossier unique d'une annonce : AO/81_2026_DGST__q9t_1068494
+    La reference seule n'est pas unique (ex. 06/2026 chez plusieurs acheteurs) :
+    on ajoute l'acheteur (orgAcronyme) et le numero de consultation."""
+    dossier = nom_propre(reference)
+    if org or ref_consultation:
+        dossier += f"__{nom_propre(org or '')}_{nom_propre(ref_consultation or '')}"
+    return f"{type_annonce}/{dossier}"
+
+
+def cle_stockage(type_annonce: str, reference: str, nom_fichier: str,
+                 org: str = "", ref_consultation: str = "") -> str:
+    """Chemin du fichier : AO/81_2026_DGST__q9t_1068494/dce.zip"""
+    return f"{dossier_annonce(type_annonce, reference, org, ref_consultation)}/{nom_propre(nom_fichier)}"
 
 
 def recevoir(morceaux, nom_temporaire: str):
@@ -82,7 +93,7 @@ if __name__ == "__main__":
 
     temporaire, taille, sha = recevoir(morceaux, "test")
     print("Zip valide :", zip_valide(temporaire))
-    cle = cle_stockage("AO", "72/DR2/2026", "DCE test.zip")
+    cle = cle_stockage("AO", "72/DR2/2026", "DCE test.zip", "q9t", "1068494")
     chemin = ranger(temporaire, cle)
     print("Fichier    :", chemin, "-", taille, "octets")
     print("SHA-256    :", sha)

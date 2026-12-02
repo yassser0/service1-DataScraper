@@ -7,7 +7,9 @@ Lancement :  python -m service2_documents.telechargeur
 """
 import argparse
 import mimetypes
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
 
 import requests
@@ -18,8 +20,8 @@ from commun.etape8_mongo import connecter
 from service2_documents.etape14_dce import ouvrir_telechargement_dce
 from service2_documents.etape11_stockage import (cle_stockage, ranger, recevoir,
                                                  zip_valide)
-from service2_documents.etape12_documents_mongo import (a_traiter, bilan, marquer_echec,
-                                                        marquer_ok, preparer)
+from service2_documents.etape12_documents_mongo import (a_traiter, bilan, infos_annonce,
+                                                        marquer_echec, marquer_ok, preparer)
 
 PAUSE_FICHIER = 3    # secondes entre deux fichiers : on reste poli avec le portail
 PAUSE_VIDE = 60      # secondes d'attente quand il n'y a rien a telecharger
@@ -78,32 +80,62 @@ def telecharger(session, db, doc: dict):
         temporaire.unlink(missing_ok=True)
         raise
 
-    cle = cle_stockage(doc["type"], doc["reference"], nom)
+    org, ref_consultation = infos_annonce(db, doc)  # dossier unique de l'annonce
+    cle = cle_stockage(doc["type"], doc["reference"], nom, org, ref_consultation)
     # Meme nom mais contenu different dans la meme annonce : on ajoute un suffixe
     if db.documents.find_one({"cle_stockage": cle, "sha256": {"$ne": sha}}, {"_id": 1}):
         base, point, ext = nom.rpartition(".")
         nom = f"{base}_{sha[:8]}.{ext}" if point else f"{nom}_{sha[:8]}"
-        cle = cle_stockage(doc["type"], doc["reference"], nom)
+        cle = cle_stockage(doc["type"], doc["reference"], nom, org, ref_consultation)
     ranger(temporaire, cle)
     extension = nom.rsplit(".", 1)[-1] if "." in nom else (mimetypes.guess_extension(type_mime) or "").lstrip(".")
     marquer_ok(db, doc, cle, taille, sha, extension.lower())
     return cle, taille
 
 
-def passage(session, db) -> int:
+def passage(session, db, mode: str = None) -> int:
     """Un passage sur la file d'attente. Retourne le nombre de fichiers traites."""
-    docs = a_traiter(db)
+    etiquette = {"dce": "[DCE] ", "direct": "[AVIS]"}.get(mode, "")
+    docs = a_traiter(db, mode=mode)
     for doc in docs:
         try:
             cle, taille = telecharger(session, db, doc)
-            print(f"  OK     {doc['type']} {doc['reference']} -> {cle} ({taille / 1024 ** 2:.1f} Mo)")
+            print(f"  {etiquette} OK     {doc['type']} {doc['reference']} -> {cle} ({taille / 1024 ** 2:.1f} Mo)")
         except Bloque:
             raise  # on ne continue pas si le portail bloque
         except Exception as erreur:
             marquer_echec(db, doc, str(erreur))
-            print(f"  ECHEC  {doc['type']} {doc['reference']} : {erreur}")
+            print(f"  {etiquette} ECHEC  {doc['type']} {doc['reference']} : {erreur}")
         time.sleep(PAUSE_FICHIER)
     return len(docs)
+
+
+def telecharger_en_parallele(db) -> int:
+    """Deux files en meme temps, chacune avec sa propre session :
+    les DCE (gros .zip, retrait) et les avis (petits fichiers directs).
+    Un gros DCE ne bloque donc plus les avis. Si le portail bloque, tout s'arrete."""
+    arret = threading.Event()
+
+    def vider(mode: str) -> int:
+        session, total = creer_session(), 0
+        while not arret.is_set():
+            try:
+                traites = passage(session, db, mode)
+            except Bloque:
+                arret.set()  # previent l'autre file
+                raise
+            total += traites
+            if traites == 0:
+                break
+        return total
+
+    with ThreadPoolExecutor(max_workers=2) as executeur:
+        taches = [executeur.submit(vider, mode) for mode in ("dce", "direct")]
+        resultats = [t.exception() or t.result() for t in taches]
+    for r in resultats:
+        if isinstance(r, Exception):
+            raise r
+    return sum(resultats)
 
 
 def main():
@@ -113,18 +145,16 @@ def main():
 
     db = connecter()
     preparer(db)
-    session = creer_session()
     print("Telechargeur demarre. Bilan :", bilan(db) or "vide")
 
     while True:
         try:
-            traites = passage(session, db)
+            traites = telecharger_en_parallele(db)
         except Bloque as erreur:
             print(f"  BLOQUE par le portail : {erreur}. Pause de 30 min.")
             if args.une_fois:
                 break
             time.sleep(30 * 60)
-            session = creer_session()
             continue
         if args.une_fois:
             break

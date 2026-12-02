@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 from pymongo import ASCENDING
 
+from service2_documents.etape11_stockage import RACINE, cle_stockage
+
 ESSAIS_MAX = 5
 ATTENTE_ECHEC = timedelta(minutes=10)  # cahier des charges : reprise toutes les 10 min
 
@@ -30,6 +32,8 @@ def ajouter(db, annonce: dict, url: str, nom: str, mode: str = "direct") -> bool
         {"$setOnInsert": {
             "annonce_cle": annonce["cle"], "type": annonce["type"],
             "reference": annonce["reference"], "url": url, "nom": nom, "mode": mode,
+            "org_acronyme": annonce.get("org_acronyme"),
+            "ref_consultation": annonce.get("ref_consultation"),
             "statut": "a_telecharger", "essais": 0,
             "cree_le": maintenant(), "prochain_essai": maintenant(),
         }},
@@ -38,11 +42,15 @@ def ajouter(db, annonce: dict, url: str, nom: str, mode: str = "direct") -> bool
     return resultat.upserted_id is not None
 
 
-def a_traiter(db, limite: int = 20) -> list:
-    """Fichiers a telecharger maintenant (nouveaux + echecs dont l'attente est finie)."""
-    return list(db.documents.find(
-        {"statut": {"$in": ["a_telecharger", "echec"]}, "prochain_essai": {"$lte": maintenant()}},
-        sort=[("prochain_essai", ASCENDING)], limit=limite))
+def a_traiter(db, limite: int = 20, mode: str = None) -> list:
+    """Fichiers a telecharger maintenant (nouveaux + echecs dont l'attente est finie).
+    mode : "dce" -> seulement les DCE ; "direct" -> tout sauf les DCE ; None -> tout."""
+    filtre = {"statut": {"$in": ["a_telecharger", "echec"]}, "prochain_essai": {"$lte": maintenant()}}
+    if mode == "dce":
+        filtre["mode"] = "dce"
+    elif mode == "direct":
+        filtre["mode"] = {"$ne": "dce"}  # les anciens fichiers sans champ "mode" sont directs
+    return list(db.documents.find(filtre, sort=[("prochain_essai", ASCENDING)], limit=limite))
 
 
 def marquer_ok(db, doc: dict, cle: str, taille: int, sha256: str, type_fichier: str):
@@ -76,6 +84,73 @@ def remettre_en_file(db, tout: bool = False) -> int:
         "statut": "a_telecharger", "essais": 0, "prochain_essai": maintenant()}}).modified_count
 
 
+def supprimer_liens_vides(db) -> int:
+    """Supprime de la file les liens d'avis sans numero (idAvis= vide) : ce ne sont pas des fichiers."""
+    return db.documents.delete_many({"url": {"$regex": r"[?&]idAvis=(&|$)"},
+                                     "statut": {"$ne": "telecharge"}}).deleted_count
+
+
+def infos_annonce(db, doc: dict) -> tuple:
+    """(acheteur, numero de consultation) du fichier ; pris dans l'annonce pour les anciens fichiers."""
+    if doc.get("org_acronyme") or doc.get("ref_consultation"):
+        return doc.get("org_acronyme") or "", doc.get("ref_consultation") or ""
+    annonce = db.annonces.find_one({"cle": doc.get("annonce_cle")},
+                                   {"org_acronyme": 1, "ref_consultation": 1}) or {}
+    return annonce.get("org_acronyme") or "", annonce.get("ref_consultation") or ""
+
+
+def ranger_dossiers(db) -> int:
+    """Deplace les fichiers deja telecharges dans les nouveaux dossiers uniques
+    (reference + acheteur + numero de consultation) et met a jour la base."""
+    deplaces = 0
+    for doc in db.documents.find({"statut": "telecharge", "cle_stockage": {"$ne": None}}):
+        ancien = RACINE / doc["cle_stockage"]
+        org, ref_c = infos_annonce(db, doc)
+        nom = ancien.name
+        nouvelle = cle_stockage(doc["type"], doc["reference"], nom, org, ref_c)
+        if nouvelle == doc["cle_stockage"] or not ancien.exists():
+            continue
+        cible = RACINE / nouvelle
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        ancien.replace(cible)
+        db.documents.update_one({"_id": doc["_id"]}, {"$set": {
+            "cle_stockage": nouvelle, "org_acronyme": org, "ref_consultation": ref_c}})
+        deplaces += 1
+        try:
+            ancien.parent.rmdir()  # supprime l'ancien dossier s'il est vide
+        except OSError:
+            pass
+    return deplaces
+
+
+def verifier_doublons(db):
+    """Affiche : fichiers identiques (meme SHA-256), fichiers absents du disque,
+    fichiers du disque inconnus de la base."""
+    groupes = list(db.documents.aggregate([
+        {"$match": {"statut": "telecharge"}},
+        {"$group": {"_id": "$sha256", "n": {"$sum": 1}, "fichiers": {"$push": "$cle_stockage"},
+                    "taille": {"$first": "$taille"}}},
+        {"$match": {"n": {"$gt": 1}}}]))
+    print(f"\n1) Fichiers identiques (meme contenu, SHA-256) : {len(groupes)} groupe(s)")
+    for g in groupes:
+        print(f"   {g['n']} copies de {(g['taille'] or 0) / 1024 ** 2:.1f} Mo :")
+        for f in g["fichiers"]:
+            print(f"      - {f}")
+
+    connus = {d["cle_stockage"] for d in db.documents.find({"statut": "telecharge"}, {"cle_stockage": 1})}
+    absents = sorted(c for c in connus if c and not (RACINE / c).exists())
+    print(f"\n2) En base mais absents du disque : {len(absents)}")
+    for c in absents[:20]:
+        print(f"      - {c}")
+
+    sur_disque = {p.relative_to(RACINE).as_posix() for p in RACINE.rglob("*")
+                  if p.is_file() and "_en_cours" not in p.parts}
+    inconnus = sorted(sur_disque - connus)
+    print(f"\n3) Sur le disque mais inconnus de la base : {len(inconnus)}")
+    for c in inconnus[:20]:
+        print(f"      - {c}")
+
+
 if __name__ == "__main__":
     import argparse
     from commun.etape8_mongo import connecter
@@ -84,11 +159,23 @@ if __name__ == "__main__":
                         help="remettre les echecs a telecharger tout de suite")
     parser.add_argument("--tout-refaire", action="store_true",
                         help="remettre TOUS les fichiers a telecharger")
+    parser.add_argument("--nettoyer", action="store_true",
+                        help="supprimer les liens d'avis vides (idAvis=) de la file")
+    parser.add_argument("--ranger-dossiers", action="store_true",
+                        help="deplacer les fichiers deja telecharges dans les dossiers uniques")
+    parser.add_argument("--doublons", action="store_true",
+                        help="verifier les fichiers en double ou manquants")
     args = parser.parse_args()
 
     db = connecter()
     preparer(db)
+    if args.nettoyer:
+        print(f"{supprimer_liens_vides(db)} lien(s) vide(s) supprime(s) de la file.")
     if args.tout_refaire or args.reessayer_echecs:
         n = remettre_en_file(db, tout=args.tout_refaire)
         print(f"{n} fichier(s) remis dans la file.")
+    if args.ranger_dossiers:
+        print(f"{ranger_dossiers(db)} fichier(s) deplace(s) dans les dossiers uniques.")
+    if args.doublons:
+        verifier_doublons(db)
     print(f"Base {db.name} - collection documents. Bilan :", bilan(db) or "vide")
