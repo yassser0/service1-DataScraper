@@ -1,0 +1,137 @@
+"""Service 2 - le telechargeur (processus separe du scraper).
+
+Boucle : prend les fichiers "a_telecharger" dans MongoDB, les telecharge,
+verifie, calcule le SHA-256, les range dans documents/ et met a jour la base.
+Lancement :  python -m service2_documents.telechargeur
+             python -m service2_documents.telechargeur --une-fois   (un seul passage, pour tester)
+"""
+import argparse
+import mimetypes
+import time
+from urllib.parse import unquote
+
+import requests
+
+from commun.controle import Bloque, controler, sauvegarder
+from commun.etape1_session import creer_session, requete
+from commun.etape8_mongo import connecter
+from service2_documents.etape14_dce import ouvrir_telechargement_dce
+from service2_documents.etape11_stockage import (cle_stockage, ranger, recevoir,
+                                                 zip_valide)
+from service2_documents.etape12_documents_mongo import (a_traiter, bilan, marquer_echec,
+                                                        marquer_ok, preparer)
+
+PAUSE_FICHIER = 3    # secondes entre deux fichiers : on reste poli avec le portail
+PAUSE_VIDE = 60      # secondes d'attente quand il n'y a rien a telecharger
+MORCEAU = 1024 * 1024  # on lit 1 Mo a la fois
+
+
+def nom_depuis_reponse(reponse, nom_defaut: str) -> str:
+    """Nom du fichier donne par le serveur (Content-Disposition), sinon le nom connu."""
+    entete = reponse.headers.get("Content-Disposition", "")
+    if "filename*=" in entete:  # forme normalisee : filename*=UTF-8''R%C3%A9siliation.pdf
+        return unquote(entete.split("filename*=")[-1].split("''")[-1].strip('"; '))
+    if "filename=" not in entete:
+        return nom_defaut
+    nom = unquote(entete.split("filename=")[-1].strip('"; '))
+    # Le serveur envoie de l'UTF-8 que requests lit en latin-1 : "RÃ©siliation" -> "Résiliation"
+    try:
+        return nom.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return nom
+
+
+def telecharger(session, db, doc: dict):
+    try:
+        # stream=True : le fichier n'est pas charge en memoire d'un coup
+        if doc.get("mode") == "dce":
+            reponse = ouvrir_telechargement_dce(session, doc["url"])  # retrait + telechargement
+        else:
+            reponse = requete(session, "GET", doc["url"], stream=True)
+    except requests.HTTPError as erreur:
+        if erreur.response.status_code in (403, 429):
+            raise Bloque(f"HTTP {erreur.response.status_code}") from erreur
+        raise RuntimeError(f"HTTP {erreur.response.status_code}") from erreur
+
+    with reponse:
+        if reponse.status_code != 200:
+            raise RuntimeError(f"HTTP {reponse.status_code}")
+        type_mime = reponse.headers.get("Content-Type", "").split(";")[0].strip()
+        # Une page HTML au lieu d'un fichier = erreur, session expiree ou blocage
+        if type_mime == "text/html":
+            html = reponse.text
+            controler(html, f"document_{doc['_id']}")  # leve Bloque si blocage
+            page = sauvegarder(html, f"document_{doc['type']}_{doc['_id']}")  # pour l'analyser
+            raise RuntimeError(f"page HTML recue au lieu d'un fichier -> {page}")
+        nom = nom_depuis_reponse(reponse, doc["nom"])
+        attendu = int(reponse.headers.get("Content-Length") or 0)
+        temporaire, taille, sha = recevoir(reponse.iter_content(MORCEAU), str(doc["_id"]))
+
+    try:
+        if taille == 0:
+            raise RuntimeError("fichier vide")
+        if attendu and taille != attendu:
+            raise RuntimeError(f"telechargement coupe ({taille}/{attendu} octets)")
+        if nom.lower().endswith(".zip") and not zip_valide(temporaire):
+            raise RuntimeError("zip corrompu")
+    except Exception:
+        temporaire.unlink(missing_ok=True)
+        raise
+
+    cle = cle_stockage(doc["type"], doc["reference"], nom)
+    # Meme nom mais contenu different dans la meme annonce : on ajoute un suffixe
+    if db.documents.find_one({"cle_stockage": cle, "sha256": {"$ne": sha}}, {"_id": 1}):
+        base, point, ext = nom.rpartition(".")
+        nom = f"{base}_{sha[:8]}.{ext}" if point else f"{nom}_{sha[:8]}"
+        cle = cle_stockage(doc["type"], doc["reference"], nom)
+    ranger(temporaire, cle)
+    extension = nom.rsplit(".", 1)[-1] if "." in nom else (mimetypes.guess_extension(type_mime) or "").lstrip(".")
+    marquer_ok(db, doc, cle, taille, sha, extension.lower())
+    return cle, taille
+
+
+def passage(session, db) -> int:
+    """Un passage sur la file d'attente. Retourne le nombre de fichiers traites."""
+    docs = a_traiter(db)
+    for doc in docs:
+        try:
+            cle, taille = telecharger(session, db, doc)
+            print(f"  OK     {doc['type']} {doc['reference']} -> {cle} ({taille / 1024 ** 2:.1f} Mo)")
+        except Bloque:
+            raise  # on ne continue pas si le portail bloque
+        except Exception as erreur:
+            marquer_echec(db, doc, str(erreur))
+            print(f"  ECHEC  {doc['type']} {doc['reference']} : {erreur}")
+        time.sleep(PAUSE_FICHIER)
+    return len(docs)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--une-fois", action="store_true", help="un seul passage puis arret")
+    args = parser.parse_args()
+
+    db = connecter()
+    preparer(db)
+    session = creer_session()
+    print("Telechargeur demarre. Bilan :", bilan(db) or "vide")
+
+    while True:
+        try:
+            traites = passage(session, db)
+        except Bloque as erreur:
+            print(f"  BLOQUE par le portail : {erreur}. Pause de 30 min.")
+            if args.une_fois:
+                break
+            time.sleep(30 * 60)
+            session = creer_session()
+            continue
+        if args.une_fois:
+            break
+        if traites == 0:
+            time.sleep(PAUSE_VIDE)
+    print("Bilan :", bilan(db))
+
+
+if __name__ == "__main__":
+    main()
