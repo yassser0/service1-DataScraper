@@ -46,6 +46,13 @@ def dernieres_lignes(fichier: Path, n: int, filtre=None) -> list:
     return lignes[-n:][::-1]  # les plus recentes en haut
 
 
+def problemes_recents(heures: int = 2) -> list:
+    """WARNING/ERROR des dernieres heures, sans le cas sans gravite MANQUANTES (1)."""
+    limite = (datetime.now() - timedelta(hours=heures)).strftime("%Y-%m-%d %H:%M:%S")
+    lignes = dernieres_lignes(JOURNAL, 500, ("WARNING", "ERROR"))
+    return [l for l in lignes if l[:19] >= limite and "MANQUANTES (1)" not in l][:15]
+
+
 @app.get("/api/etat")
 def etat():
     db = base()
@@ -97,9 +104,10 @@ def etat():
         "categories": categories,
         "recentes": recentes,
         "export_hier": {"jour": hier, "fichiers": exports},
-        "problemes": dernieres_lignes(JOURNAL, 15, ("WARNING", "ERROR")),
+        "problemes": problemes_recents(),
         "lanceur": dernieres_lignes(LANCEUR, 6),
         "mise_a_jour": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+        "base": base().name,
     }
 
 
@@ -156,7 +164,7 @@ PAGE = """<!DOCTYPE html>
   <section class="carte"><h2>Annonces détectées aujourd'hui</h2><div class="chiffres" id="chiffres"></div></section>
 
   <div class="deux">
-    <section class="carte"><h2>Problèmes récents (journal)</h2><pre id="problemes"></pre></section>
+    <section class="carte"><h2>Problèmes des 2 dernières heures (journal)</h2><pre id="problemes"></pre></section>
     <section class="carte"><h2>Lanceur et export de la veille</h2><pre id="lanceur"></pre>
       <p id="export" style="margin:12px 0 0"></p></section>
   </div>
@@ -190,7 +198,7 @@ async function rafraichir() {
       `<tr><td><span class="tag">${esc(a.type)}</span></td><td>${esc(a.vue)}</td>
        <td>${a.lien ? `<a href="${esc(a.lien)}" target="_blank" rel="noopener">${esc(a.reference)}</a>` : esc(a.reference)}</td>
        <td>${esc(a.objet)}</td><td>${esc(a.acheteur)}</td></tr>`).join("");
-    document.getElementById("maj").textContent = "Mis à jour : " + d.mise_a_jour + " (toutes les 30 s)";
+    document.getElementById("maj").textContent = "Base : " + d.base + " — Mis à jour : " + d.mise_a_jour + " (toutes les 30 s)";
   } catch (e) {
     document.getElementById("statut").className = "carte statut arrete";
     document.getElementById("statut-titre").textContent = "Tableau de bord sans réponse";
