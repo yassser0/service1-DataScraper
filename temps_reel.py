@@ -2,6 +2,7 @@
 
 Chaque cycle : 5 categories en parallele -> MongoDB -> Excel des NOUVELLES annonces.
 Apres minuit : Excel complets de la veille (un par categorie), via export_jour.py.
+Option --arret 00:30 : s'arrete la nuit (entre 00:30 et 07:00) une fois l'export de la veille fait.
 Arret propre : Ctrl+C.
 """
 import argparse
@@ -10,7 +11,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as heure, timedelta, timezone
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
@@ -122,6 +123,16 @@ def produire_export_jour(db, jour: date, workers: int):
         raise RuntimeError("au moins une categorie incomplete, nouvel essai au prochain cycle")
 
 
+def export_fait(jour: date) -> bool:
+    """Vrai si les Excel complets de ce jour existent deja (au moins celui des AO)."""
+    return (Path("outputs") / "AO" / f"annonces_AO_du_{jour:%Y-%m-%d}.xlsx").exists()
+
+
+def dans_la_nuit(arret: heure, reprise: heure) -> bool:
+    """Vrai entre l'heure d'arret et l'heure de reprise (ex. 00:30 -> 07:00)."""
+    return arret <= datetime.now().time() < reprise
+
+
 def main():
     ap = argparse.ArgumentParser(description="Collecte quasi temps reel")
     ap.add_argument("--intervalle", type=float, default=2, help="minutes entre deux cycles")
@@ -129,7 +140,11 @@ def main():
     ap.add_argument("--workers", type=int, default=4, help="1 a 5")
     ap.add_argument("--cycles", type=int, default=0, help="nombre de cycles (0 = sans fin)")
     ap.add_argument("--details", action="store_true", help="afficher aussi chaque page lue")
+    ap.add_argument("--arret", help="heure d'arret la nuit, ex. 00:30 (par defaut : jamais)")
+    ap.add_argument("--reprise", default="07:00", help="fin de la periode d'arret (defaut 07:00)")
     args = ap.parse_args()
+    arret = datetime.strptime(args.arret, "%H:%M").time() if args.arret else None
+    reprise = datetime.strptime(args.reprise, "%H:%M").time()
 
     configurer_journal(args.details)
     intervalle = args.intervalle * 60
@@ -149,6 +164,12 @@ def main():
                 export_en_attente = jour_precedent  # minuit passe : export de la veille
                 log.info(f"Nouveau jour : Excel du {jour_precedent:%d/%m/%Y} a produire")
             jour_precedent = aujourdhui
+            # Demarrage la nuit (ex. relance apres un plantage) : export de la veille s'il manque
+            veille = aujourdhui - timedelta(days=1)
+            if arret and dans_la_nuit(arret, reprise) and not export_en_attente \
+                    and not export_fait(veille):
+                export_en_attente = veille
+                log.info(f"Excel du {veille:%d/%m/%Y} absents : export avant l'arret")
             jour = aujourdhui.strftime("%d/%m/%Y")
             taches = [(t, jour, 0 if t == "AO" else args.pages) for t in TYPES]
             log.info(f"Cycle {numero} en cours...")
@@ -179,6 +200,10 @@ def main():
                 pause = intervalle
 
             if args.cycles and numero >= args.cycles:
+                break
+            if arret and dans_la_nuit(arret, reprise) and not export_en_attente:
+                log.info(f"Heure d'arret ({args.arret}) atteinte et export de la veille fait : "
+                         f"arret jusqu'a la relance du matin.")
                 break
             # Attendre la fin de l'intervalle (jamais de chevauchement)
             time.sleep(max(0, pause - (time.monotonic() - debut)))
