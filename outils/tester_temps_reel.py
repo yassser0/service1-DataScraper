@@ -9,10 +9,10 @@ Test 3 - Doublons : aucune cle en double dans la base.
 import logging
 from datetime import date, datetime, timezone
 
-from collecte import collecter
-from etape2_recherche import TYPES
-from etape8_mongo import connecter
-from temps_reel import cycle
+from service1_collecte.collecte import collecter
+from service1_collecte.etape2_recherche import TYPES
+from commun.etape8_mongo import connecter
+from service1_collecte.temps_reel import cycle
 
 PAGES = 2     # comme temps_reel.py
 WORKERS = 4

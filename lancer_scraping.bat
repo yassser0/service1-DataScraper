@@ -8,7 +8,7 @@ title Scraping marches publics
 
 :boucle
 echo [%date% %time%] Demarrage du service >> outputs\lanceur.log
-python temps_reel.py --arret 00:30
+python -m service1_collecte.temps_reel --arret 00:30
 if %errorlevel%==0 goto fin
 echo [%date% %time%] Plantage (code %errorlevel%), redemarrage dans 60 s >> outputs\lanceur.log
 timeout /t 60 /nobreak >nul

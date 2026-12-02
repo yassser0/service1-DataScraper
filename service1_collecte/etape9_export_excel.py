@@ -8,7 +8,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from etape8_mongo import connecter
+from commun.etape8_mongo import connecter
 
 COULEUR_ENTETE = "7A5C00"  # brun de votre fichier
 # (titre, cle, largeur) : memes colonnes et largeurs que votre fichier

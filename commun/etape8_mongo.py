@@ -7,7 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from pymongo import ASCENDING, DESCENDING, MongoClient, UpdateOne
 
-load_dotenv(Path(__file__).with_name(".env"), encoding="utf-8-sig")
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", encoding="utf-8-sig")
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DB = os.getenv("MONGO_DB", "marches_publics")
 

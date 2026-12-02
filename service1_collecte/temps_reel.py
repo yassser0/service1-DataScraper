@@ -17,12 +17,12 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from collecte import collecter
-from controle import classer
-from etape2_recherche import TYPES
-from etape8_mongo import connecter, enregistrer
-from etape9_export_excel import ajouter_feuille
-from export_jour import exporter_jour
+from service1_collecte.collecte import collecter
+from commun.controle import classer
+from service1_collecte.etape2_recherche import TYPES
+from commun.etape8_mongo import connecter, enregistrer
+from service1_collecte.etape9_export_excel import ajouter_feuille
+from service1_collecte.export_jour import exporter_jour
 
 PAUSE_MAX = 30 * 60  # en cas de blocage, on espace les cycles jusqu'a 30 min
 log = logging.getLogger("temps_reel")

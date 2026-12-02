@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from etape1_session import creer_session, requete
+from commun.etape1_session import creer_session, requete
 
 BASE = ("https://www.marchespublics.gov.ma/index.php"
         "?page=entreprise.EntrepriseAdvancedSearch")

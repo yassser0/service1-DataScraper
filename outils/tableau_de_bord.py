@@ -1,6 +1,6 @@
 """Tableau de bord local du service 1 (lecture seule).
 
-Lancement :  uvicorn tableau_de_bord:app --port 8000
+Lancement :  uvicorn outils.tableau_de_bord:app --port 8000
 Puis ouvrir : http://localhost:8000
 """
 from datetime import datetime, timedelta, timezone
@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-from etape8_mongo import connecter
+from commun.etape8_mongo import connecter
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 JOURNAL = Path("outputs") / "journal_temps_reel.log"

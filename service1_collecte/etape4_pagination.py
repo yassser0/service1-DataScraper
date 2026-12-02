@@ -9,10 +9,10 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
-from controle import PageInattendue, controler, sans_resultat
-from etape1_session import creer_session, requete
-from etape2_recherche import TYPES, lire_formulaire, rechercher
-from etape3_parse import lire_page
+from commun.controle import PageInattendue, controler, sans_resultat
+from commun.etape1_session import creer_session, requete
+from service1_collecte.etape2_recherche import TYPES, lire_formulaire, rechercher
+from service1_collecte.etape3_parse import lire_page
 
 R = "ctl0$CONTENU_PAGE$resultSearch$"
 

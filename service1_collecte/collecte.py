@@ -7,13 +7,13 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from controle import classer
-from etape1_session import creer_session
-from etape2_recherche import TYPES
-from etape4_pagination import parcourir
-from etape5_nettoyage import nettoyer
-from etape8_mongo import connecter, enregistrer
-from etape9_export_excel import ajouter_feuille
+from commun.controle import classer
+from commun.etape1_session import creer_session
+from service1_collecte.etape2_recherche import TYPES
+from service1_collecte.etape4_pagination import parcourir
+from service1_collecte.etape5_nettoyage import nettoyer
+from commun.etape8_mongo import connecter, enregistrer
+from service1_collecte.etape9_export_excel import ajouter_feuille
 
 
 def collecter(type_annonce: str, jour: str, max_pages: int):

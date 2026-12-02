@@ -4,14 +4,14 @@ Pendant le temps reel, chaque annonce est detectee peu apres sa publication.
 On compare la date de detection (premiere_vue, mesuree par le service) avec la date
 estimee par la regle, pour les annonces detectees pendant une periode de temps reel.
 
-Exemple : python verifier_estimation.py --debut "01/12/2026 11:15" --fin "01/12/2026 13:41"
+Exemple : python -m outils.verifier_estimation --debut "01/12/2026 11:15" --fin "01/12/2026 13:41"
 """
 import argparse
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
-from etape5_nettoyage import en_date
-from etape8_mongo import connecter
+from service1_collecte.etape5_nettoyage import en_date
+from commun.etape8_mongo import connecter
 
 DUREE_AFFICHAGE = timedelta(days=1095)
 TRANCHES = [(-10, 0), (0, 5), (5, 10), (10, 15), (15, 30), (30, 60), (60, 24 * 60), (24 * 60, float("inf"))]

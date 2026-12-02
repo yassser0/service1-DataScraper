@@ -4,8 +4,8 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
-from etape1_session import creer_session, requete
-from etape2_recherche import TYPES
+from commun.etape1_session import creer_session, requete
+from service1_collecte.etape2_recherche import TYPES
 
 for t, url in TYPES.items():
     session = creer_session()  # session neuve pour chaque type
