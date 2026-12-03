@@ -2,10 +2,12 @@
 
 Chaque cycle : 5 categories en parallele -> MongoDB -> Excel des NOUVELLES annonces.
 Apres minuit : Excel complets de la veille (un par categorie), via export_jour.py.
-Option --arret 00:30 : s'arrete la nuit (entre 00:30 et 07:00) une fois l'export de la veille fait.
+Option --arret 00:05 : s'arrete la nuit (entre l'heure d'arret et 07:00). Le portail etant
+indisponible vers minuit, l'export de la veille est fait le matin, au demarrage de 7h30.
 Arret propre : Ctrl+C.
 """
 import argparse
+import os
 import io
 import logging
 import time
@@ -124,8 +126,29 @@ def produire_export_jour(db, jour: date, workers: int):
 
 
 def export_fait(jour: date) -> bool:
-    """Vrai si les Excel complets de ce jour existent deja (au moins celui des AO)."""
-    return (Path("outputs") / "AO" / f"annonces_AO_du_{jour:%Y-%m-%d}.xlsx").exists()
+    """Vrai si les Excel complets de ce jour existent pour les 5 categories."""
+    return all((Path("outputs") / t / f"annonces_{t}_du_{jour:%Y-%m-%d}.xlsx").exists() for t in TYPES)
+
+
+def verrou_unique():
+    """Empeche deux temps_reel en meme temps sur ce PC.
+    Retourne le fichier verrou (a garder ouvert) ou None si une autre instance tourne deja.
+    Le verrou est libere automatiquement quand le processus s'arrete (meme en cas de plantage)."""
+    chemin = Path("outputs") / "temps_reel.lock"
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    fichier = open(chemin, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fichier.seek(0)
+            msvcrt.locking(fichier.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fichier, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fichier.close()
+        return None
+    return fichier
 
 
 def dans_la_nuit(arret: heure, reprise: heure) -> bool:
@@ -147,10 +170,15 @@ def main():
     reprise = datetime.strptime(args.reprise, "%H:%M").time()
 
     configurer_journal(args.details)
+    verrou = verrou_unique()
+    if verrou is None:
+        log.warning("Une autre instance de temps_reel tourne deja sur ce PC : arret de celle-ci.")
+        return
     intervalle = args.intervalle * 60
     pause = intervalle
     jour_precedent = None
     export_en_attente = None  # jour dont les Excel complets restent a produire
+    prochain_essai_export = 0.0  # en cas d'echec, on reessaie toutes les 10 min (pas a chaque cycle)
     db = None  # connexion MongoDB ouverte une fois, reutilisee a chaque cycle
     numero = 0
     log.info(f"Demarrage : un cycle toutes les {args.intervalle:g} min, "
@@ -164,12 +192,11 @@ def main():
                 export_en_attente = jour_precedent  # minuit passe : export de la veille
                 log.info(f"Nouveau jour : Excel du {jour_precedent:%d/%m/%Y} a produire")
             jour_precedent = aujourdhui
-            # Demarrage la nuit (ex. relance apres un plantage) : export de la veille s'il manque
+            # Excel de la veille absents (export rate la nuit, relance...) : on les produit
             veille = aujourdhui - timedelta(days=1)
-            if arret and dans_la_nuit(arret, reprise) and not export_en_attente \
-                    and not export_fait(veille):
+            if arret and not export_en_attente and not export_fait(veille):
                 export_en_attente = veille
-                log.info(f"Excel du {veille:%d/%m/%Y} absents : export avant l'arret")
+                log.info(f"Excel du {veille:%d/%m/%Y} absents ou incomplets : export a faire")
             jour = aujourdhui.strftime("%d/%m/%Y")
             taches = [(t, jour, 0 if t == "AO" else args.pages) for t in TYPES]
             log.info(f"Cycle {numero} en cours...")
@@ -182,12 +209,16 @@ def main():
                 resume = ", ".join(f"{t} {n}" for t, n in nouvelles.items()) or "aucune"
                 log.info(f"Cycle {numero} : {total} nouvelle(s) ({resume}) "
                          f"en {time.monotonic() - debut:.0f} s")
-                if export_en_attente and not bloque:
+                if export_en_attente and not bloque and time.monotonic() >= prochain_essai_export \
+                        and not (arret and dans_la_nuit(arret, reprise)):
                     try:
                         produire_export_jour(db, export_en_attente, args.workers)
+                        log.info(f"Export du {export_en_attente:%d/%m/%Y} termine (5 categories OK)")
                         export_en_attente = None  # reussi : on ne le refera pas
                     except Exception as e:
-                        log.warning(f"Export du {export_en_attente:%d/%m/%Y} a refaire : {e!r}")
+                        prochain_essai_export = time.monotonic() + 10 * 60
+                        log.warning(f"Export du {export_en_attente:%d/%m/%Y} a refaire "
+                                    f"(nouvel essai dans 10 min) : {e!r}")
             except Exception as e:  # ex. MongoDB arrete : on reessaie au cycle suivant
                 bloque = False
                 db = None  # on se reconnectera au cycle suivant
@@ -201,9 +232,14 @@ def main():
 
             if args.cycles and numero >= args.cycles:
                 break
-            if arret and dans_la_nuit(arret, reprise) and not export_en_attente:
-                log.info(f"Heure d'arret ({args.arret}) atteinte et export de la veille fait : "
-                         f"arret jusqu'a la relance du matin.")
+            if arret and dans_la_nuit(arret, reprise):
+                # Le portail s'arrete vers minuit (erreurs 503) : on ne tente PAS l'export la nuit.
+                # On s'arrete ; l'instance du matin (tache planifiee 7h30) fera l'export de la veille.
+                if export_en_attente:
+                    log.info(f"Heure d'arret ({args.arret}) : export du {export_en_attente:%d/%m/%Y} "
+                             f"reporte au matin (portail indisponible la nuit). Arret.")
+                else:
+                    log.info(f"Heure d'arret ({args.arret}) atteinte : arret jusqu'a la relance du matin.")
                 break
             # Attendre la fin de l'intervalle (jamais de chevauchement)
             time.sleep(max(0, pause - (time.monotonic() - debut)))
