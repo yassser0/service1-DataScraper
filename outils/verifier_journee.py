@@ -62,14 +62,16 @@ def main():
 
     db = connecter()
     print(f"Verification du {jour:%d/%m/%Y} - base {db.name} - delais mesures apres {args.depuis}\n")
-    print(f"{'Cat.':<5}{'Export':>8}{'En base':>9}{'Absentes':>10}"
+    print(f"{'Cat.':<5}{'Export':>8}{'Temps reel':>12}{'Par export':>12}{'Absentes':>10}"
           f"{'Delai median':>15}{'Delai max':>12}")
-    absentes_total = []
+    fin_du_jour = datetime.combine(jour + timedelta(days=1), datetime.min.time())
+    absentes_total, exports_manquants, rattrapees_total = [], [], []
 
     for t in CATEGORIES:
         fichier = Path("outputs") / t / f"annonces_{t}_du_{jour.isoformat()}.xlsx"
         if not fichier.exists():
             print(f"{t:<5}  export introuvable : {fichier}")
+            exports_manquants.append(t)
             continue
         export = lire_export(fichier)
 
@@ -96,21 +98,37 @@ def main():
             if (e["mise_en_ligne"] and e["mise_en_ligne"] >= depuis
                     and besoin[e["lien"]] == 1 and len(en_base.get(e["lien"], [])) == 1):
                 vue = en_base[e["lien"]][0].astimezone().replace(tzinfo=None)
+                if vue >= fin_du_jour:
+                    continue  # rattrapee par l'export : pas un delai du temps reel
                 delais.append(minutes(vue - e["mise_en_ligne"]))
 
         med = f"{median(delais):.1f} min" if delais else "-"
         mx = f"{max(delais):.1f} min" if delais else "-"
-        print(f"{t:<5}{len(export):>8}{len(export) - len(manquantes):>9}"
+        # Attention : l'export enregistre aussi en base les annonces qu'il lit.
+        # Une annonce vue pour la premiere fois APRES la fin du jour a donc ete
+        # rattrapee par l'export de nuit, pas captee par le temps reel.
+        par_export = [e for e in export if e["lien"] in en_base and
+                      min(en_base[e["lien"]]).astimezone().replace(tzinfo=None) >= fin_du_jour]
+        temps_reel = len(export) - len(manquantes) - len(par_export)
+        print(f"{t:<5}{len(export):>8}{temps_reel:>12}{len(par_export):>12}"
               f"{len(manquantes):>10}{med:>15}{mx:>12}")
         absentes_total += [(t, e) for e in manquantes]
+        rattrapees_total += [(t, e) for e in par_export]
 
+    if exports_manquants:
+        print(f"\nVERIFICATION IMPOSSIBLE pour {', '.join(exports_manquants)} : export du jour absent."
+              f"\nLancez ce script sur le PC du service (la ou sont la base et les exports).")
     if absentes_total:
         print("\nAnnonces de l'export absentes de la base :")
         for t, e in absentes_total[:30]:
             print(f"  {t}  {e['reference']}  {e['objet']}\n      {e['lien']}")
         if len(absentes_total) > 30:
             print(f"  ... et {len(absentes_total) - 30} autres")
-    else:
+    if rattrapees_total:
+        print(f"\nRatees par le temps reel, rattrapees par l'export de nuit : {len(rattrapees_total)}")
+        for t, e in rattrapees_total[:30]:
+            print(f"  {t}  {e['reference']}  {e['objet']}\n      {e['lien']}")
+    if not exports_manquants and not absentes_total and not rattrapees_total:
         print("\nAucune annonce manquante : le temps reel a tout capte.")
     print("\nRappel : le delai AO n'est pas mesurable (pas de date de mise en ligne pour les AO).")
 
