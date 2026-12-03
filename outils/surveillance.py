@@ -28,6 +28,7 @@ from pathlib import Path
 import requests
 
 from commun.etape8_mongo import connecter  # charge aussi le .env
+from commun.notification import envoyer
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 JOURNAL_S1 = Path("outputs") / "journal_temps_reel.log"
@@ -37,21 +38,6 @@ JOURNEE = ("07:45", "23:59")      # heures ou le service 1 doit tourner
 SILENCE_MAX = timedelta(minutes=10)
 RELANCE = timedelta(hours=2)      # ne pas renvoyer la meme alerte avant 2 h
 GRAVES = re.compile(r"BLOQUE|PAGE INATTENDUE|Cycle \d+ en echec|ERROR")
-
-
-def envoyer(texte: str) -> bool:
-    token, chat = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat:
-        print("TELEGRAM_TOKEN / TELEGRAM_CHAT_ID absents du .env : message non envoye\n" + texte)
-        return False
-    try:
-        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                          data={"chat_id": chat, "text": texte}, timeout=20)
-        r.raise_for_status()
-        return True
-    except requests.RequestException as e:
-        print(f"Envoi Telegram impossible : {e}")
-        return False
 
 
 def en_journee() -> bool:

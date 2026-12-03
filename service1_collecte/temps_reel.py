@@ -23,6 +23,7 @@ from service1_collecte.collecte import collecter
 from commun.controle import classer
 from service1_collecte.etape2_recherche import TYPES
 from commun.etape8_mongo import connecter, enregistrer
+from commun.notification import envoyer
 from service1_collecte.etape9_export_excel import ajouter_feuille
 from service1_collecte.export_jour import exporter_jour
 
@@ -134,6 +135,21 @@ def produire_export_jour(db, jour: date, workers: int):
         log.log(niveau, f"   {t} : {n} annonce(s), {pages} page(s), {etat} [{methode}] -> {fichier}")
     if any(ligne[3] != "OK" for ligne in bilan):
         raise RuntimeError("au moins une categorie incomplete, nouvel essai au prochain cycle")
+    detail = ", ".join(f"{t} {n}" for t, n, *_ in bilan)
+    envoyer(f"📊 Service 1 : export du {jour:%d/%m/%Y} termine ({detail}). "
+            f"Fichiers annonces_<CAT>_du_{jour:%Y-%m-%d}.xlsx prets.")
+
+
+def bilan_du_jour(db) -> str:
+    """Nombre d'annonces detectees aujourd'hui par categorie (pour le message d'arret)."""
+    try:
+        minuit = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        hier_soir = minuit - timedelta(days=1) if datetime.now().hour < 7 else minuit
+        comptes = {t: db.annonces.count_documents({"type": t, "premiere_vue": {"$gte": hier_soir}})
+                   for t in TYPES}
+        return ", ".join(f"{t} {n}" for t, n in comptes.items())
+    except Exception:
+        return "bilan indisponible"
 
 
 def export_fait(jour: date) -> bool:
@@ -196,6 +212,9 @@ def main():
     numero = 0
     log.info(f"Demarrage : un cycle toutes les {args.intervalle:g} min, "
              f"{args.workers} workers, {args.pages} pages pour PV/RD/DR/RA. Ctrl+C pour arreter.")
+    envoyer(f"▶️ Service 1 demarre ({datetime.now():%d/%m %H:%M}) : un cycle toutes les "
+            f"{args.intervalle:g} min" + (f", arret de nuit a {args.arret}" if args.arret else "") + ".")
+    raison = "fin des cycles demandes"
     try:
         while True:
             numero += 1
@@ -272,12 +291,17 @@ def main():
                              f"reporte au matin (portail indisponible la nuit). Arret.")
                 else:
                     log.info(f"Heure d'arret ({args.arret}) atteinte : arret jusqu'a la relance du matin.")
+                raison = "arret de nuit, relance a 7h30"
                 break
             # Attendre la fin de l'intervalle (jamais de chevauchement)
             time.sleep(max(0, pause - (time.monotonic() - debut)))
     except KeyboardInterrupt:
         log.info("Arret demande (Ctrl+C).")
+        raison = "arret manuel (fenetre fermee ou Ctrl+C)"
     log.info(f"Fin apres {numero} cycle(s).")
+    bilan = bilan_du_jour(db) if db is not None else "bilan indisponible"
+    envoyer(f"⏹ Service 1 arrete ({datetime.now():%d/%m %H:%M}) : {raison}. "
+            f"{numero} cycle(s). Annonces du jour : {bilan}.")
 
 
 if __name__ == "__main__":
