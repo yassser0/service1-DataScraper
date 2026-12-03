@@ -138,6 +138,20 @@ def produire_export_jour(db, jour: date, workers: int):
     detail = ", ".join(f"{t} {n}" for t, n, *_ in bilan)
     envoyer(f"📊 Service 1 : export du {jour:%d/%m/%Y} termine ({detail}). "
             f"Fichiers annonces_<CAT>_du_{jour:%Y-%m-%d}.xlsx prets.")
+    verification_automatique(db, jour)
+
+
+def verification_automatique(db, jour: date):
+    """Apres l'export : compare la journee avec ce que le temps reel a capte, resultat sur Telegram.
+    Ne fait jamais planter le service (simple information)."""
+    try:
+        from outils.verifier_journee import analyser, resume_telegram
+        depuis = datetime.combine(jour, heure(7, 45))  # delais mesures apres le demarrage du matin
+        message = resume_telegram(analyser(db, jour, depuis), jour)
+        log.info(message)
+        envoyer(message)
+    except Exception as e:
+        log.warning(f"Verification automatique du {jour:%d/%m/%Y} impossible : {e!r}")
 
 
 def bilan_du_jour(db) -> str:
