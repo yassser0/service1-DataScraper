@@ -16,19 +16,31 @@ from commun.etape8_mongo import connecter, enregistrer
 from service1_collecte.etape9_export_excel import ajouter_feuille
 
 
-def collecter(type_annonce: str, jour: str, max_pages: int):
-    """Lit les pages du portail. Retourne (annonces, total portail, attendues, erreur)."""
+def collecter(type_annonce: str, jour: str, max_pages: int, toutes_connues=None):
+    """Lit les pages du portail. Retourne (annonces, total portail, attendues, erreur).
+
+    toutes_connues (mode rattrapage) : fonction qui recoit les cles d'une page et dit si
+    elles sont toutes deja en base. On lit alors jusqu'a max_pages, mais on s'arrete des
+    qu'une page ne contient que des annonces deja connues : on a rejoint le point d'arret.
+    """
     annonces, total, attendues = {}, None, None
     try:
         for numero, etat, lignes in parcourir(creer_session(), type_annonce, jour, max_pages):
             total = etat["total"]
             # AO : on lit tout. Autres : seulement max_pages pages de 50.
             attendues = total if not max_pages else min(total or 0, max_pages * 50)
+            cles_page = []
             for brute in lignes:
                 propre = nettoyer(brute)
                 annonces[propre["cle"]] = propre  # sans doublon
+                cles_page.append(propre["cle"])
             print(f"   [{type_annonce}] page {numero}/{etat['pages']} : {len(annonces)} annonces "
                   f"(total portail : {total})")
+            if toutes_connues and cles_page and toutes_connues(cles_page):
+                attendues = min(total or 0, numero * 50)  # arret volontaire, pas des manquantes
+                print(f"   [{type_annonce}] rattrapage termine a la page {numero} "
+                      f"(annonces deja connues)")
+                break
         return list(annonces.values()), total, attendues, None
     except Exception as e:  # on garde ce qui a deja ete lu
         return list(annonces.values()), total, attendues, e

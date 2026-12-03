@@ -27,6 +27,7 @@ from service1_collecte.etape9_export_excel import ajouter_feuille
 from service1_collecte.export_jour import exporter_jour
 
 PAUSE_MAX = 30 * 60  # en cas de blocage, on espace les cycles jusqu'a 30 min
+PAGES_RATTRAPAGE = 20  # apres une panne : jusqu'a 1 000 annonces relues par categorie
 log = logging.getLogger("temps_reel")
 
 
@@ -85,15 +86,23 @@ def exporter_nouveautes(db, debut_cycle: datetime, horodatage: str) -> dict:
     return compte
 
 
-def cycle(db, taches: list, workers: int) -> tuple[dict, bool]:
-    """Collecte toutes les taches (categorie, jour, pages). Retourne (nouvelles, bloque)."""
+def cycle(db, taches: list, workers: int, etats: dict = None) -> tuple[dict, bool]:
+    """Collecte toutes les taches (categorie, jour, pages[, rattrapage]).
+    Retourne (nouvelles, bloque) ; si etats est fourni, il recoit l'etat de chaque categorie."""
     debut_cycle = datetime.now(timezone.utc)
     horodatage = f"{datetime.now():%Y-%m-%d_%Hh%M}"
     bloque = False
 
     # Les lignes "page x/y" vont dans le journal (et a l'ecran avec --details), en direct
     with redirect_stdout(VersJournal()), ThreadPoolExecutor(max_workers=workers) as pool:
-        futurs = {pool.submit(collecter, t, jour, pages): (t, jour) for t, jour, pages in taches}
+        futurs = {}
+        for tache in taches:
+            t, jour, pages = tache[:3]
+            rattrapage = len(tache) > 3 and tache[3]
+            # Rattrapage : on s'arrete des qu'une page ne contient que des annonces connues
+            connues = (lambda cles: db.annonces.count_documents({"cle": {"$in": cles}}) == len(cles)) \
+                if rattrapage else None
+            futurs[pool.submit(collecter, t, jour, pages, connues)] = (t, jour)
 
     for futur, (t, jour) in futurs.items():
         annonces, total, attendues, erreur = futur.result()
@@ -109,6 +118,8 @@ def cycle(db, taches: list, workers: int) -> tuple[dict, bool]:
                         f"{stats['nouvelles']} nouvelles, etat {etat}"
                         + (f" - {erreur!r}" if erreur else ""))
         bloque = bloque or etat.startswith("BLOQUE")
+        if etats is not None:
+            etats[t] = etat
 
     return exporter_nouveautes(db, debut_cycle, horodatage), bloque
 
@@ -178,6 +189,8 @@ def main():
     pause = intervalle
     jour_precedent = None
     export_en_attente = None  # jour dont les Excel complets restent a produire
+    # Au demarrage (relance du matin, apres un plantage...) : rattrapage pour PV, RD, DR, RA
+    a_rattraper = {t for t in TYPES if t != "AO"}
     prochain_essai_export = 0.0  # en cas d'echec, on reessaie toutes les 10 min (pas a chaque cycle)
     db = None  # connexion MongoDB ouverte une fois, reutilisee a chaque cycle
     numero = 0
@@ -198,13 +211,32 @@ def main():
                 export_en_attente = veille
                 log.info(f"Excel du {veille:%d/%m/%Y} absents ou incomplets : export a faire")
             jour = aujourdhui.strftime("%d/%m/%Y")
-            taches = [(t, jour, 0 if t == "AO" else args.pages) for t in TYPES]
+            # PV, RD, DR, RA : 2 pages d'habitude ; apres une panne (ou au demarrage),
+            # rattrapage jusqu'a PAGES_RATTRAPAGE pages, arrete des qu'on retrouve des annonces connues
+            taches = []
+            for t in TYPES:
+                if t == "AO":
+                    taches.append((t, jour, 0))  # AO : toujours tous les AO du jour
+                elif t in a_rattraper:
+                    taches.append((t, jour, PAGES_RATTRAPAGE, True))
+                else:
+                    taches.append((t, jour, args.pages))
+            if a_rattraper:
+                log.info(f"Rattrapage apres panne ou redemarrage : {', '.join(sorted(a_rattraper))}")
             log.info(f"Cycle {numero} en cours...")
 
             try:
                 if db is None:
                     db = connecter()
-                nouvelles, bloque = cycle(db, taches, args.workers)
+                etats = {}
+                nouvelles, bloque = cycle(db, taches, args.workers, etats)
+                for t, etat in etats.items():
+                    if t == "AO":
+                        continue
+                    if etat in ("OK",) or etat.startswith("MANQUANTES"):
+                        a_rattraper.discard(t)   # lecture reussie : retour a 2 pages
+                    elif not etat.startswith("BLOQUE"):
+                        a_rattraper.add(t)       # panne (503, reseau...) : rattrapage au prochain cycle
                 total = sum(nouvelles.values())
                 resume = ", ".join(f"{t} {n}" for t, n in nouvelles.items()) or "aucune"
                 log.info(f"Cycle {numero} : {total} nouvelle(s) ({resume}) "
