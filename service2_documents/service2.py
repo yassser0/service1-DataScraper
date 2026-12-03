@@ -11,7 +11,7 @@ Le service 1 n'est donc pas modifie.
 
 Lancement :
     python -m service2_documents.service2 --avec-dce
-    options : --intervalle 1  --limite 20  --depuis 2026-12-03  --cycles 1  --arret 00:30
+    options : --intervalle 1  --limite 20  --depuis 2026-12-03  --cycles 1  --arret 00:05
 """
 import argparse
 import logging
@@ -22,6 +22,7 @@ from pathlib import Path
 from commun.controle import Bloque, PageInattendue
 from commun.etape1_session import creer_session
 from commun.etape8_mongo import connecter
+from commun.verrou import verrou_unique
 from service2_documents.etape12_documents_mongo import bilan, preparer
 from service2_documents.etape13_liens_documents import CATEGORIES, traiter_annonce
 from service2_documents.etape14_dce import identite
@@ -43,7 +44,10 @@ def configurer_journal():
 def chercher_fichiers(session, db, depuis: datetime, limite: int, avec_dce: bool) -> tuple:
     """Etape 13 sur les annonces vues depuis 'depuis' et pas encore traitees."""
     annonces_vues, ajoutes = 0, 0
-    for t in CATEGORIES:
+    # Sans DCE, on ne touche pas aux AO (leur seul fichier est le DCE) :
+    # ils restent "non traites" et seront pris le jour ou --avec-dce sera active
+    categories = CATEGORIES if avec_dce else [c for c in CATEGORIES if c != "AO"]
+    for t in categories:
         annonces = list(db.annonces.find(
             {"type": t, "premiere_vue": {"$gte": depuis}, "documents_cherches_le": {"$exists": False}},
             sort=[("premiere_vue", 1)], limit=limite))  # les plus anciennes d'abord
@@ -68,16 +72,23 @@ def main():
     parser.add_argument("--intervalle", type=int, default=1,
                         help="minutes d'attente quand il n'y a rien de nouveau")
     parser.add_argument("--limite", type=int, default=20, help="annonces par categorie et par cycle")
-    parser.add_argument("--depuis", help="AAAA-MM-JJ : annonces vues a partir de ce jour (defaut : aujourd'hui)")
+    parser.add_argument("--depuis", help="AAAA-MM-JJ : annonces vues a partir de ce jour "
+                                         "(defaut : hier, pour reprendre celles laissees la veille)")
     parser.add_argument("--cycles", type=int, default=0, help="nombre de cycles (0 = sans fin)")
-    parser.add_argument("--arret", help="HH:MM : s'arreter la nuit a cette heure (ex. 00:30)")
+    parser.add_argument("--arret", help="HH:MM : s'arreter la nuit a cette heure (ex. 00:05)")
     parser.add_argument("--reprise", default="07:30", help="HH:MM : fin de la nuit")
     args = parser.parse_args()
 
     configurer_journal()
+    verrou = verrou_unique("service2")
+    if verrou is None:
+        logging.warning("Une autre instance du service 2 tourne deja sur ce PC : arret de celle-ci.")
+        return
     if args.avec_dce:
         identite()  # s'arrete tout de suite si l'identite du retrait manque dans le .env
-    jour = datetime.strptime(args.depuis, "%Y-%m-%d") if args.depuis else datetime.now()
+    # Par defaut depuis hier : une annonce non traitee la veille (panne, arret de nuit)
+    # est reprise le lendemain matin au lieu d'etre oubliee.
+    jour = datetime.strptime(args.depuis, "%Y-%m-%d") if args.depuis else datetime.now() - timedelta(days=1)
     depuis = jour.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
     db = connecter()

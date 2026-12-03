@@ -58,11 +58,22 @@ def marquer_ok(db, doc: dict, cle: str, taille: int, sha256: str, type_fichier: 
     db.documents.update_one({"_id": doc["_id"]}, {"$set": {
         "statut": "telecharge", "cle_stockage": cle, "taille": taille, "sha256": sha256,
         "type_fichier": type_fichier, "doublon_de": doublon["_id"] if doublon else None,
-        "telecharge_le": maintenant(), "derniere_erreur": None,
+        "telecharge_le": maintenant(), "derniere_erreur": None, "pannes": 0,
     }, "$inc": {"essais": 1}})
 
 
-def marquer_echec(db, doc: dict, erreur: str):
+def marquer_echec(db, doc: dict, erreur: str, temporaire: bool = False):
+    """temporaire=True : panne du portail (503, coupure reseau...). Elle ne compte pas dans les
+    5 essais : on reessaie sans jamais abandonner, de plus en plus espace (10, 20, 40, 60 min).
+    Sinon (404, fichier vide, zip abime...) : apres 5 essais, le fichier est abandonne."""
+    if temporaire:
+        pannes = doc.get("pannes", 0) + 1
+        attente = timedelta(minutes=min(10 * 2 ** (pannes - 1), 60))
+        db.documents.update_one({"_id": doc["_id"]}, {"$set": {
+            "statut": "echec", "pannes": pannes, "derniere_erreur": erreur[:300],
+            "prochain_essai": maintenant() + attente,
+        }})
+        return
     essais = doc["essais"] + 1
     statut = "abandon" if essais >= ESSAIS_MAX else "echec"
     db.documents.update_one({"_id": doc["_id"]}, {"$set": {
@@ -123,17 +134,38 @@ def ranger_dossiers(db) -> int:
     return deplaces
 
 
+def refaire_absents(db, avec_dce: bool) -> int:
+    """Remet dans la file les fichiers "telecharge" dont le fichier n'est plus sur le disque.
+    avec_dce=False : on ne refait pas les DCE (chaque DCE = un nouveau retrait)."""
+    n = 0
+    for doc in db.documents.find({"statut": "telecharge"}):
+        if doc.get("cle_stockage") and (RACINE / doc["cle_stockage"]).exists():
+            continue
+        if doc.get("mode") == "dce" and not avec_dce:
+            continue
+        db.documents.update_one({"_id": doc["_id"]}, {"$set": {
+            "statut": "a_telecharger", "essais": 0, "prochain_essai": maintenant(),
+            "cle_stockage": None}})
+        n += 1
+    return n
+
+
 def verifier_doublons(db):
     """Affiche : fichiers identiques (meme SHA-256), fichiers absents du disque,
     fichiers du disque inconnus de la base."""
     groupes = list(db.documents.aggregate([
         {"$match": {"statut": "telecharge"}},
-        {"$group": {"_id": "$sha256", "n": {"$sum": 1}, "fichiers": {"$push": "$cle_stockage"},
+        {"$group": {"_id": "$sha256", "n": {"$sum": 1}, "fichiers": {"$addToSet": "$cle_stockage"},
                     "taille": {"$first": "$taille"}}},
         {"$match": {"n": {"$gt": 1}}}]))
-    print(f"\n1) Fichiers identiques (meme contenu, SHA-256) : {len(groupes)} groupe(s)")
-    for g in groupes:
-        print(f"   {g['n']} copies de {(g['taille'] or 0) / 1024 ** 2:.1f} Mo :")
+    partages = [g for g in groupes if len(g["fichiers"]) == 1]
+    copies = [g for g in groupes if len(g["fichiers"]) > 1]
+    print(f"\n1) Doublons : {len(partages)} fichier(s) partage(s) par plusieurs annonces (stockes une seule fois)")
+    for g in partages[:10]:
+        print(f"      - {g['fichiers'][0]}  ({g['n']} annonces)")
+    print(f"   Copies identiques stockees plusieurs fois : {len(copies)} groupe(s)")
+    for g in copies:
+        print(f"   {len(g['fichiers'])} copies de {(g['taille'] or 0) / 1024 ** 2:.1f} Mo :")
         for f in g["fichiers"]:
             print(f"      - {f}")
 
@@ -163,6 +195,10 @@ if __name__ == "__main__":
                         help="supprimer les liens d'avis vides (idAvis=) de la file")
     parser.add_argument("--ranger-dossiers", action="store_true",
                         help="deplacer les fichiers deja telecharges dans les dossiers uniques")
+    parser.add_argument("--refaire-absents", action="store_true",
+                        help="retelecharger les fichiers supprimes du disque")
+    parser.add_argument("--avec-dce", action="store_true",
+                        help="avec --refaire-absents : refaire aussi les DCE (nouveaux retraits)")
     parser.add_argument("--doublons", action="store_true",
                         help="verifier les fichiers en double ou manquants")
     args = parser.parse_args()
@@ -174,6 +210,10 @@ if __name__ == "__main__":
     if args.tout_refaire or args.reessayer_echecs:
         n = remettre_en_file(db, tout=args.tout_refaire)
         print(f"{n} fichier(s) remis dans la file.")
+    if args.refaire_absents:
+        n = refaire_absents(db, args.avec_dce)
+        print(f"{n} fichier(s) absent(s) remis dans la file"
+              f"{'' if args.avec_dce else ' (DCE non compris)'}.")
     if args.ranger_dossiers:
         print(f"{ranger_dossiers(db)} fichier(s) deplace(s) dans les dossiers uniques.")
     if args.doublons:

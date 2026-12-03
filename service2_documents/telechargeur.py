@@ -18,10 +18,14 @@ from commun.controle import Bloque, controler, sauvegarder
 from commun.etape1_session import creer_session, requete
 from commun.etape8_mongo import connecter
 from service2_documents.etape14_dce import ouvrir_telechargement_dce
-from service2_documents.etape11_stockage import (cle_stockage, ranger, recevoir,
+from service2_documents.etape11_stockage import (chemin_de, cle_stockage, ranger, recevoir,
                                                  zip_valide)
 from service2_documents.etape12_documents_mongo import (a_traiter, bilan, infos_annonce,
                                                         marquer_echec, marquer_ok, preparer)
+
+class PanneTemporaire(RuntimeError):
+    """Le portail est indisponible (503, 502...) : on reessaiera plus tard, sans abandonner."""
+
 
 PAUSE_FICHIER = 3    # secondes entre deux fichiers : on reste poli avec le portail
 PAUSE_VIDE = 60      # secondes d'attente quand il n'y a rien a telecharger
@@ -51,9 +55,12 @@ def telecharger(session, db, doc: dict):
         else:
             reponse = requete(session, "GET", doc["url"], stream=True)
     except requests.HTTPError as erreur:
-        if erreur.response.status_code in (403, 429):
-            raise Bloque(f"HTTP {erreur.response.status_code}") from erreur
-        raise RuntimeError(f"HTTP {erreur.response.status_code}") from erreur
+        code = erreur.response.status_code
+        if code in (403, 429):
+            raise Bloque(f"HTTP {code}") from erreur
+        if code >= 500:
+            raise PanneTemporaire(f"HTTP {code} (portail indisponible)") from erreur
+        raise RuntimeError(f"HTTP {code}") from erreur
 
     with reponse:
         if reponse.status_code != 200:
@@ -80,6 +87,16 @@ def telecharger(session, db, doc: dict):
         temporaire.unlink(missing_ok=True)
         raise
 
+    extension = nom.rsplit(".", 1)[-1] if "." in nom else (mimetypes.guess_extension(type_mime) or "").lstrip(".")
+    # Doublon : le meme fichier (meme SHA-256) est deja sur le disque -> on ne le garde pas deux fois,
+    # ce fichier pointe vers la copie existante (le lien avec son annonce reste dans la base)
+    original = db.documents.find_one({"sha256": sha, "statut": "telecharge", "_id": {"$ne": doc["_id"]},
+                                      "cle_stockage": {"$ne": None}})
+    if original and chemin_de(original["cle_stockage"]).exists():
+        temporaire.unlink(missing_ok=True)
+        marquer_ok(db, doc, original["cle_stockage"], taille, sha, extension.lower())
+        return original["cle_stockage"] + "  (doublon, deja present)", taille
+
     org, ref_consultation = infos_annonce(db, doc)  # dossier unique de l'annonce
     cle = cle_stockage(doc["type"], doc["reference"], nom, org, ref_consultation)
     # Meme nom mais contenu different dans la meme annonce : on ajoute un suffixe
@@ -88,7 +105,6 @@ def telecharger(session, db, doc: dict):
         nom = f"{base}_{sha[:8]}.{ext}" if point else f"{nom}_{sha[:8]}"
         cle = cle_stockage(doc["type"], doc["reference"], nom, org, ref_consultation)
     ranger(temporaire, cle)
-    extension = nom.rsplit(".", 1)[-1] if "." in nom else (mimetypes.guess_extension(type_mime) or "").lstrip(".")
     marquer_ok(db, doc, cle, taille, sha, extension.lower())
     return cle, taille
 
@@ -104,8 +120,12 @@ def passage(session, db, mode: str = None) -> int:
         except Bloque:
             raise  # on ne continue pas si le portail bloque
         except Exception as erreur:
-            marquer_echec(db, doc, str(erreur))
-            print(f"  {etiquette} ECHEC  {doc['type']} {doc['reference']} : {erreur}")
+            # Panne du portail ou coupure reseau : reessai sans abandon. Autres erreurs : 5 essais.
+            temporaire = isinstance(erreur, PanneTemporaire) or (
+                isinstance(erreur, requests.RequestException) and not isinstance(erreur, requests.HTTPError))
+            marquer_echec(db, doc, str(erreur) or repr(erreur), temporaire)
+            print(f"  {etiquette} {'PANNE ' if temporaire else 'ECHEC '} {doc['type']} {doc['reference']} : "
+                  f"{erreur!r}" + (" (nouvel essai plus tard)" if temporaire else ""))
         time.sleep(PAUSE_FICHIER)
     return len(docs)
 
