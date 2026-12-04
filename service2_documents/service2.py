@@ -53,7 +53,9 @@ def chercher_fichiers(session, db, depuis: datetime, limite: int, avec_dce: bool
     for t in categories:
         annonces = list(db.annonces.find(
             {"type": t, "premiere_vue": {"$gte": depuis}, "documents_cherches_le": {"$exists": False}},
-            sort=[("premiere_vue", 1)], limit=limite))  # les plus anciennes d'abord
+            # Les plus RECENTES d'abord : une nouvelle annonce n'attend jamais derriere un retard
+            # (ex. la veille). Le retard est traite avec le temps qui reste a chaque cycle.
+            sort=[("premiere_vue", -1)], limit=limite))
         for annonce in annonces:
             try:
                 ajoutes += traiter_annonce(session, db, annonce, True, avec_dce)
