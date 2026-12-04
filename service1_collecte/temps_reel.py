@@ -135,6 +135,8 @@ def produire_export_jour(db, jour: date, workers: int):
         log.log(niveau, f"   {t} : {n} annonce(s), {pages} page(s), {etat} [{methode}] -> {fichier}")
     if any(ligne[3] != "OK" for ligne in bilan):
         raise RuntimeError("au moins une categorie incomplete, nouvel essai au prochain cycle")
+    marqueur_export(jour).parent.mkdir(parents=True, exist_ok=True)
+    marqueur_export(jour).write_text(datetime.now().isoformat(), encoding="utf-8")
     detail = ", ".join(f"{t} {n}" for t, n, *_ in bilan)
     envoyer(f"📊 Service 1 : export du {jour:%d/%m/%Y} termine ({detail}). "
             f"Fichiers annonces_<CAT>_du_{jour:%Y-%m-%d}.xlsx prets.")
@@ -166,9 +168,15 @@ def bilan_du_jour(db) -> str:
         return "bilan indisponible"
 
 
+def marqueur_export(jour: date) -> Path:
+    return Path("outputs") / "exports_ok" / f"export_{jour:%Y-%m-%d}.ok"
+
+
 def export_fait(jour: date) -> bool:
-    """Vrai si les Excel complets de ce jour existent pour les 5 categories."""
-    return all((Path("outputs") / t / f"annonces_{t}_du_{jour:%Y-%m-%d}.xlsx").exists() for t in TYPES)
+    """Vrai seulement si l'export de ce jour a REUSSI pour les 5 categories.
+    On ne se fie pas a la presence des fichiers Excel : une ancienne version ou un export
+    lance a la main pendant une panne peut laisser des fichiers incomplets."""
+    return marqueur_export(jour).exists()
 
 
 def verrou_unique():
@@ -274,8 +282,10 @@ def main():
                 resume = ", ".join(f"{t} {n}" for t, n in nouvelles.items()) or "aucune"
                 log.info(f"Cycle {numero} : {total} nouvelle(s) ({resume}) "
                          f"en {time.monotonic() - debut:.0f} s")
+                # Pas d'export entre minuit et la reprise du matin : le portail est souvent en panne
                 if export_en_attente and not bloque and time.monotonic() >= prochain_essai_export \
-                        and not (arret and dans_la_nuit(arret, reprise)):
+                        and not (arret and dans_la_nuit(arret, reprise)) \
+                        and datetime.now().strftime("%H:%M") >= args.reprise:
                     try:
                         produire_export_jour(db, export_en_attente, args.workers)
                         log.info(f"Export du {export_en_attente:%d/%m/%Y} termine (5 categories OK)")
