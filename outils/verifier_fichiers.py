@@ -9,12 +9,14 @@ Pour chaque annonce detectee par le service 1 ce jour-la :
 
 Lancement :  python -m outils.verifier_fichiers                 (aujourd'hui)
              python -m outils.verifier_fichiers --jour 2026-12-04
+             python -m outils.verifier_fichiers --telegram      (envoie aussi le resume sur Telegram)
 """
 import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from commun.etape8_mongo import connecter
+from commun.notification import envoyer
 from service2_documents.etape11_stockage import chemin_de
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
@@ -24,6 +26,7 @@ MAX_LISTE = 10  # references affichees par probleme
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--jour", help="AAAA-MM-JJ (defaut : aujourd'hui)")
+    parser.add_argument("--telegram", action="store_true", help="envoyer le resume sur Telegram")
     args = parser.parse_args()
 
     jour = datetime.strptime(args.jour, "%Y-%m-%d") if args.jour else datetime.now()
@@ -100,12 +103,28 @@ def main():
 
     print()
     if graves == 0 and not problemes["en_attente"]:
-        print("RESULTAT : aucun fichier rate - toutes les annonces ont leurs fichiers sur le disque.")
+        resultat = "aucun fichier rate - toutes les annonces ont leurs fichiers sur le disque."
     elif graves == 0:
-        print(f"RESULTAT : rien de rate pour l'instant, {len(problemes['en_attente'])} annonce(s) "
-              f"encore en attente. Relancer ce controle plus tard.")
+        resultat = (f"rien de rate pour l'instant, {len(problemes['en_attente'])} annonce(s) "
+                    f"encore en attente. Relancer ce controle plus tard.")
     else:
-        print(f"RESULTAT : {graves} annonce(s) a regarder (voir ci-dessus).")
+        resultat = f"{graves} annonce(s) a regarder (voir ci-dessus)."
+    print("RESULTAT : " + resultat)
+
+    if args.telegram:
+        total = Counter()
+        for _, c in lignes:
+            total.update(c)
+        icone = "✅" if graves == 0 and not problemes["en_attente"] else "⚠️"
+        texte = (f"{icone} Controle service 2 du {jour:%d/%m} : {total['detectees']} annonces, "
+                 f"{total['complete']} completes, {total['en_cours']} en cours, "
+                 f"{total['en_attente']} en attente, {total['sans_fichier']} sans fichier, "
+                 f"{total['abandon']} abandon, {total['absent']} absent, {total['modifiee']} modifiee(s).")
+        for cle, refs in problemes.items():
+            if refs:
+                suite = f" (+{len(refs) - MAX_LISTE})" if len(refs) > MAX_LISTE else ""
+                texte += f"\n{cle.upper()} : {', '.join(refs[:MAX_LISTE])}{suite}"
+        envoyer(texte)
 
 
 if __name__ == "__main__":
