@@ -1,0 +1,112 @@
+"""Le service 2 a-t-il rate des fichiers ? Controle complet des annonces d'un jour.
+
+Pour chaque annonce detectee par le service 1 ce jour-la :
+  1. le service 2 a-t-il cherche ses fichiers ?             (sinon : EN ATTENTE)
+  2. a-t-il trouve au moins un fichier ?                    (sinon : SANS FICHIER, a regarder)
+  3. tous ses fichiers sont-ils telecharges ?               (sinon : en cours / ABANDON)
+  4. chaque fichier telecharge est-il bien sur le disque ?  (sinon : ABSENT DU DISQUE)
+  5. l'annonce a-t-elle ete modifiee APRES la recherche ?   (rectificatif : nouveaux fichiers possibles)
+
+Lancement :  python -m outils.verifier_fichiers                 (aujourd'hui)
+             python -m outils.verifier_fichiers --jour 2026-12-04
+"""
+import argparse
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+from commun.etape8_mongo import connecter
+from service2_documents.etape11_stockage import chemin_de
+
+CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
+MAX_LISTE = 10  # references affichees par probleme
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--jour", help="AAAA-MM-JJ (defaut : aujourd'hui)")
+    args = parser.parse_args()
+
+    jour = datetime.strptime(args.jour, "%Y-%m-%d") if args.jour else datetime.now()
+    debut = jour.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    fin = debut + timedelta(days=1)
+
+    db = connecter()
+    annonces = list(db.annonces.find({"premiere_vue": {"$gte": debut, "$lt": fin}}))
+    print(f"Base : {db.name} - annonces detectees le {jour:%d/%m/%Y} : {len(annonces)}\n")
+
+    problemes = {k: [] for k in ("en_attente", "sans_fichier", "abandon", "absent", "modifiee")}
+    lignes = []
+    for t in CATEGORIES:
+        c = Counter()
+        for a in (x for x in annonces if x["type"] == t):
+            c["detectees"] += 1
+            ref = f"{t} {a['reference']}"
+            cherche = a.get("documents_cherches_le")
+            if not cherche:
+                c["en_attente"] += 1
+                problemes["en_attente"].append(ref)
+                continue
+            modifiee = a.get("modifiee_le")
+            if modifiee and modifiee > cherche:
+                c["modifiee"] += 1
+                problemes["modifiee"].append(ref)
+            docs = list(db.documents.find({"annonce_cle": a["cle"]},
+                                          {"statut": 1, "cle_stockage": 1, "nom": 1}))
+            if not docs:
+                c["sans_fichier"] += 1
+                problemes["sans_fichier"].append(ref)
+                continue
+            statuts = Counter(d["statut"] for d in docs)
+            if statuts.get("abandon"):
+                c["abandon"] += 1
+                problemes["abandon"].append(ref)
+            elif statuts.get("a_telecharger") or statuts.get("echec"):
+                c["en_cours"] += 1
+            else:
+                absents = [d for d in docs if not d.get("cle_stockage")
+                           or not chemin_de(d["cle_stockage"]).exists()]
+                if absents:
+                    c["absent"] += 1
+                    problemes["absent"].append(ref)
+                else:
+                    c["complete"] += 1
+        lignes.append((t, c))
+
+    entete = f"{'Cat.':<5}{'Detect.':>8}{'Completes':>10}{'En cours':>9}{'Attente':>8}" \
+             f"{'Sans fich.':>11}{'Abandon':>8}{'Absent':>7}{'Modif.':>7}"
+    print(entete)
+    print("-" * len(entete))
+    for t, c in lignes:
+        print(f"{t:<5}{c['detectees']:>8}{c['complete']:>10}{c['en_cours']:>9}{c['en_attente']:>8}"
+              f"{c['sans_fichier']:>11}{c['abandon']:>8}{c['absent']:>7}{c['modifiee']:>7}")
+
+    explications = {
+        "en_attente": "pas encore traitees par le service 2 (normal s'il rattrape son retard)",
+        "sans_fichier": "aucun fichier trouve sur la page : verifier sur le portail si c'est normal",
+        "abandon": "un fichier abandonne apres 5 echecs : a relancer (--reessayer-echecs)",
+        "absent": "telecharge d'apres la base mais absent du disque : --refaire-absents --avec-dce",
+        "modifiee": "modifiee par l'acheteur APRES la recherche : nouveaux fichiers possibles, non repris",
+    }
+    print()
+    graves = 0
+    for cle, refs in problemes.items():
+        if not refs:
+            continue
+        if cle != "en_attente":
+            graves += len(refs)
+        suite = f" (+{len(refs) - MAX_LISTE})" if len(refs) > MAX_LISTE else ""
+        print(f"{cle.upper():<13}{len(refs):>4} : {explications[cle]}")
+        print(f"{'':<18}{', '.join(refs[:MAX_LISTE])}{suite}")
+
+    print()
+    if graves == 0 and not problemes["en_attente"]:
+        print("RESULTAT : aucun fichier rate - toutes les annonces ont leurs fichiers sur le disque.")
+    elif graves == 0:
+        print(f"RESULTAT : rien de rate pour l'instant, {len(problemes['en_attente'])} annonce(s) "
+              f"encore en attente. Relancer ce controle plus tard.")
+    else:
+        print(f"RESULTAT : {graves} annonce(s) a regarder (voir ci-dessus).")
+
+
+if __name__ == "__main__":
+    main()
