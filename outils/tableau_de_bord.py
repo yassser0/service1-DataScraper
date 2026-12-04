@@ -1,10 +1,11 @@
-"""Tableau de bord local du service 1 (lecture seule).
+"""Tableau de bord local des services 1 (collecte) et 2 (documents), en lecture seule.
 
-Lancement :  uvicorn outils.tableau_de_bord:app --port 8000
+Lancement (depuis la racine du projet) :  uvicorn outils.tableau_de_bord:app --port 8000
 Puis ouvrir : http://localhost:8000
 """
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
@@ -14,10 +15,12 @@ from commun.etape8_mongo import connecter
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 JOURNAL = Path("outputs") / "journal_temps_reel.log"
 LANCEUR = Path("outputs") / "lanceur.log"
-SILENCE_MAX = timedelta(minutes=6)  # plus de 6 min sans collecte = service arrete
-NUIT = ("00:30", "07:30")           # arret normal la nuit
+JOURNAL_S2 = Path("outputs") / "journal_service2.log"
+SILENCE_MAX = timedelta(minutes=6)      # plus de 6 min sans collecte = service 1 arrete
+SILENCE_MAX_S2 = timedelta(minutes=20)  # plus de 20 min sans cycle = service 2 arrete
+NUIT = ("00:05", "07:35")               # arret normal la nuit
 
-app = FastAPI(title="Service 1 - tableau de bord")
+app = FastAPI(title="Marches publics - tableau de bord")
 _db = None
 
 
@@ -46,10 +49,10 @@ def dernieres_lignes(fichier: Path, n: int, filtre=None) -> list:
     return lignes[-n:][::-1]  # les plus recentes en haut
 
 
-def problemes_recents(heures: int = 2) -> list:
+def problemes_recents(heures: int = 2, journal: Path = JOURNAL) -> list:
     """WARNING/ERROR des dernieres heures, sans le cas sans gravite MANQUANTES (1)."""
     limite = (datetime.now() - timedelta(hours=heures)).strftime("%Y-%m-%d %H:%M:%S")
-    lignes = dernieres_lignes(JOURNAL, 500, ("WARNING", "ERROR"))
+    lignes = dernieres_lignes(journal, 500, ("WARNING", "ERROR"))
     return [l for l in lignes if l[:19] >= limite and "MANQUANTES (1)" not in l][:15]
 
 
@@ -68,7 +71,7 @@ def etat():
     if derniere_date and maintenant - derniere_date <= SILENCE_MAX:
         statut, detail = "en_marche", "Le service collecte normalement."
     elif NUIT[0] <= heure < NUIT[1]:
-        statut, detail = "nuit", "Arrêt de nuit normal (00h30 - 07h30)."
+        statut, detail = "nuit", "Arrêt de nuit normal (00h05 - 07h30)."
     else:
         statut, detail = "arrete", "Aucune collecte depuis plus de 6 minutes : vérifier l'autre PC."
 
@@ -91,6 +94,8 @@ def etat():
 
     hier = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
     exports = {t: (Path("outputs") / t / f"annonces_{t}_du_{hier}.xlsx").exists() for t in CATEGORIES}
+    # Le marqueur n'existe que si l'export a REUSSI pour les 5 categories
+    export_ok = (Path("outputs") / "exports_ok" / f"export_{hier}.ok").exists()
 
     depuis = maintenant - timedelta(hours=1)
     cycles_heure = len({c["date"].replace(second=0, microsecond=0)
@@ -103,11 +108,89 @@ def etat():
         "cycles_derniere_heure": cycles_heure,
         "categories": categories,
         "recentes": recentes,
-        "export_hier": {"jour": hier, "fichiers": exports},
+        "export_hier": {"jour": hier, "fichiers": exports, "reussi": export_ok},
+        "documents": etat_documents(db, minuit),
         "problemes": problemes_recents(),
         "lanceur": dernieres_lignes(LANCEUR, 6),
         "mise_a_jour": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
         "base": base().name,
+    }
+
+
+def utc(d):
+    return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
+
+
+def etat_documents(db, minuit) -> dict:
+    """Partie service 2 : fichiers du jour, file d'attente, delai, derniers fichiers, echecs."""
+    if not JOURNAL_S2.exists() and db.documents.estimated_document_count() == 0:
+        return {"installe": False}
+    maintenant = datetime.now(timezone.utc)
+
+    # En marche ? -> derniere ligne "Cycle" ou "demarre" du journal du service 2
+    dernier_cycle = None
+    for ligne in dernieres_lignes(JOURNAL_S2, 1, ("Cycle", "demarre")):
+        try:
+            dernier_cycle = datetime.strptime(ligne[:19], "%Y-%m-%d %H:%M:%S").astimezone()
+        except ValueError:
+            pass
+    heure = datetime.now().strftime("%H:%M")
+    if dernier_cycle and maintenant - dernier_cycle <= SILENCE_MAX_S2:
+        statut, detail = "en_marche", "Le service cherche et télécharge les fichiers normalement."
+    elif NUIT[0] <= heure < NUIT[1]:
+        statut, detail = "nuit", "Arrêt de nuit normal (00h05 - 07h35)."
+    else:
+        statut, detail = "arrete", "Aucun cycle depuis plus de 20 minutes : vérifier l'autre PC."
+
+    # Fichiers telecharges aujourd'hui
+    du_jour = list(db.documents.find({"statut": "telecharge", "telecharge_le": {"$gte": minuit}},
+                                     {"mode": 1, "taille": 1}))
+    dce = sum(1 for d in du_jour if d.get("mode") == "dce")
+
+    # File d'attente
+    hier_minuit = minuit - timedelta(days=1)
+    statuts = {r["_id"]: r["n"] for r in db.documents.aggregate(
+        [{"$group": {"_id": "$statut", "n": {"$sum": 1}}}])}
+    annonces_attente = db.annonces.count_documents(
+        {"premiere_vue": {"$gte": hier_minuit}, "documents_cherches_le": {"$exists": False}})
+
+    # Delai detection (service 1) -> dernier fichier sur le disque, annonces de la derniere heure
+    fin_par_annonce = {}
+    for d in db.documents.find({"statut": "telecharge", "telecharge_le": {"$gte": maintenant - timedelta(hours=3)}},
+                               {"annonce_cle": 1, "telecharge_le": 1}):
+        t = utc(d["telecharge_le"])
+        fin_par_annonce[d["annonce_cle"]] = max(t, fin_par_annonce.get(d["annonce_cle"], t))
+    delais = []
+    for a in db.annonces.find({"premiere_vue": {"$gte": maintenant - timedelta(hours=1)}},
+                              {"cle": 1, "premiere_vue": 1}):
+        if a["cle"] in fin_par_annonce:
+            delais.append((fin_par_annonce[a["cle"]] - utc(a["premiere_vue"])).total_seconds() / 60)
+
+    derniers = [{
+        "type": d.get("type"), "reference": d.get("reference"), "mode": d.get("mode") or "direct",
+        "nom": (d.get("cle_stockage") or d.get("nom") or "").replace("\\", "/").split("/")[-1][:90],
+        "taille": round((d.get("taille") or 0) / 1024 ** 2, 1),
+        "doublon": bool(d.get("doublon_de")),
+        "heure": locale(d.get("telecharge_le")),
+    } for d in db.documents.find({"statut": "telecharge"}).sort("telecharge_le", -1).limit(12)]
+
+    echecs = [{
+        "type": d.get("type"), "reference": d.get("reference"), "statut": d.get("statut"),
+        "erreur": (d.get("derniere_erreur") or "")[:120], "prochain": locale(d.get("prochain_essai")),
+    } for d in db.documents.find({"statut": {"$in": ["echec", "abandon"]}}).sort("prochain_essai", 1).limit(8)]
+
+    return {
+        "installe": True, "statut": statut, "detail": detail,
+        "dernier_cycle": dernier_cycle.strftime("%d/%m %H:%M:%S") if dernier_cycle else None,
+        "jour": {"fichiers": len(du_jour), "dce": dce, "avis": len(du_jour) - dce,
+                 "mo": round(sum(d.get("taille") or 0 for d in du_jour) / 1024 ** 2)},
+        "file": {"annonces": annonces_attente, "fichiers": statuts.get("a_telecharger", 0),
+                 "echec": statuts.get("echec", 0), "abandon": statuts.get("abandon", 0),
+                 "total": statuts.get("telecharge", 0)},
+        "delai": {"median": round(median(delais), 1) if delais else None,
+                  "max": round(max(delais), 1) if delais else None, "annonces": len(delais)},
+        "derniers": derniers, "echecs": echecs,
+        "problemes": problemes_recents(2, JOURNAL_S2),
     }
 
 
@@ -116,93 +199,268 @@ PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Service 1 - tableau de bord</title>
+<title>Marchés publics : poste de contrôle</title>
 <style>
-  :root { --fond:#f6f5f1; --carte:#fff; --texte:#22201c; --doux:#6b665d; --trait:#e3dfd6;
-          --brun:#7a5c00; --vert:#1b7f3b; --rouge:#b3261e; --bleu:#2f5d8a; }
+  :root {
+    --papier:#EDF0F2; --plan:#FFFFFF; --encre:#1C2731; --gris:#5B6873; --trait:#C7CFD6;
+    --acier:#0E5560; --vert:#23774A; --nuit:#4A57A0; --rouge:#B8322A; --ambre:#A86A12;
+    --police: Bahnschrift, "DIN Alternate", "DIN 2014", "Segoe UI", system-ui, sans-serif;
+  }
   * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-         background:var(--fond); color:var(--texte); }
-  header { background:var(--brun); color:#fff; padding:14px 24px; display:flex;
-           justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; }
-  header h1 { margin:0; font-size:18px; font-weight:600; }
-  header span { font-size:13px; opacity:.85; }
-  main { max-width:1100px; margin:0 auto; padding:20px 16px 40px; display:grid; gap:16px; }
-  .carte { background:var(--carte); border:1px solid var(--trait); border-radius:10px; padding:16px 18px; }
-  h2 { margin:0 0 10px; font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--doux); }
-  .statut { display:flex; align-items:center; gap:14px; }
-  .pastille { width:16px; height:16px; border-radius:50%; flex:none; }
-  .en_marche .pastille { background:var(--vert); box-shadow:0 0 0 5px #1b7f3b22; }
-  .nuit .pastille { background:var(--bleu); }
-  .arrete .pastille { background:var(--rouge); box-shadow:0 0 0 5px #b3261e22; }
-  .statut strong { font-size:20px; }
-  .statut p { margin:2px 0 0; color:var(--doux); }
-  .chiffres { display:grid; grid-template-columns:repeat(5, 1fr); gap:10px; }
-  .chiffre { border:1px solid var(--trait); border-radius:8px; padding:10px 12px; }
-  .chiffre b { display:block; font-size:12px; color:var(--doux); }
-  .chiffre span { font-size:24px; font-weight:600; }
-  .chiffre small { display:block; color:var(--doux); }
-  table { width:100%; border-collapse:collapse; font-size:14px; }
-  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--trait); vertical-align:top; }
-  th { font-size:12px; color:var(--doux); font-weight:600; }
-  .tag { display:inline-block; padding:1px 7px; border-radius:4px; background:#7a5c0018;
-         color:var(--brun); font-weight:600; font-size:12px; }
-  a { color:var(--bleu); }
-  pre { margin:0; white-space:pre-wrap; font:12.5px/1.5 ui-monospace, Consolas, monospace; }
-  .vide { color:var(--doux); font-style:italic; }
-  .ok { color:var(--vert); font-weight:600; } .ko { color:var(--rouge); font-weight:600; }
-  .deux { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
-  @media (max-width:760px) { .chiffres { grid-template-columns:repeat(2, 1fr); } .deux { grid-template-columns:1fr; } }
+  body { margin:0; background:var(--papier); color:var(--encre); font:16px/1.5 var(--police);
+         font-variant-numeric:tabular-nums; }
+  a { color:var(--acier); text-underline-offset:2px; }
+  a:focus-visible { outline:2px solid var(--acier); outline-offset:2px; border-radius:2px; }
+  .cadre { max-width:1180px; margin:0 auto; padding:28px 24px 56px; }
+
+  /* En-tete : une phrase d'etat, en clair */
+  .tete { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+  .tete p.source { margin:0; color:var(--gris); font-size:14px; }
+  h1 { margin:6px 0 4px; font-size:clamp(28px, 4vw, 40px); line-height:1.1; font-weight:600;
+       font-stretch:87.5%; letter-spacing:-.01em; max-width:24ch; }
+  h1.rouge { color:var(--rouge); } h1.ambre { color:var(--ambre); }
+  .sous { margin:0; color:var(--gris); max-width:70ch; }
+
+  /* La chaine de traitement : la piece maitresse */
+  .chaine { list-style:none; margin:32px 0 40px; padding:0; display:grid;
+            grid-template-columns:repeat(5, 1fr); position:relative; }
+  .poste { position:relative; padding:0 12px 0 0; }
+  .poste::before { content:""; position:absolute; top:13px; left:28px; right:0; height:4px;
+                   background:var(--lien, var(--trait)); }
+  .poste:last-child::before { display:none; }
+  .borne { position:relative; width:30px; height:30px; border-radius:50%; background:var(--plan);
+           border:4px solid var(--etat, var(--trait)); }
+  .poste.arrete .borne { background:var(--rouge); }
+  .poste h3 { margin:14px 0 0; font-size:17px; font-weight:600; }
+  .poste .role { margin:0; color:var(--gris); font-size:14px; }
+  .poste .mesure { margin:10px 0 0; font-size:34px; line-height:1; font-weight:600; font-stretch:75%; }
+  .poste .mesure small { font-size:15px; font-weight:400; color:var(--gris); font-stretch:100%; margin-left:4px; }
+  .poste .note { margin:4px 0 0; font-size:14px; color:var(--gris); }
+  .poste .note.rouge { color:var(--rouge); font-weight:600; }
+
+  /* Deux colonnes : collecte | documents */
+  .colonnes { display:grid; grid-template-columns:1fr 1fr; gap:24px; align-items:start; }
+  .panneau { background:var(--plan); border:1px solid var(--trait); border-radius:6px; padding:20px 22px 22px; }
+  .panneau > h2 { margin:0 0 2px; font-size:21px; font-weight:600; font-stretch:87.5%; }
+  .panneau > .role { margin:0 0 18px; color:var(--gris); font-size:14px; }
+  h4 { margin:22px 0 8px; font-size:15px; font-weight:600; color:var(--acier); }
+
+  .barres { display:grid; grid-template-columns:34px 1fr 44px 76px; gap:8px 10px; align-items:center; font-size:15px; }
+  .barres .code { font-weight:600; }
+  .barres .piste { height:10px; background:#E3E8EC; border-radius:5px; overflow:hidden; }
+  .barres .piste i { display:block; height:100%; background:var(--acier); border-radius:5px; }
+  .barres .n { text-align:right; font-weight:600; font-stretch:87.5%; font-size:18px; }
+  .barres .base { text-align:right; color:var(--gris); font-size:13px; }
+
+  dl.mesures { margin:0; display:grid; grid-template-columns:1fr auto; }
+  dl.mesures dt, dl.mesures dd { padding:7px 0; border-bottom:1px solid #E3E8EC; margin:0; }
+  dl.mesures dt { color:var(--gris); }
+  dl.mesures dd { text-align:right; font-weight:600; font-size:18px; font-stretch:87.5%; }
+  dl.mesures dd small { font-weight:400; font-size:14px; color:var(--gris); font-stretch:100%; }
+  .rouge { color:var(--rouge); } .ambre { color:var(--ambre); } .vert { color:var(--vert); }
+
+  .journal { margin:0; padding:10px 12px; background:#F4F6F8; border-left:3px solid var(--trait);
+             font:12.5px/1.55 Consolas, "Cascadia Mono", ui-monospace, monospace; white-space:pre-wrap;
+             word-break:break-word; max-height:220px; overflow:auto; }
+  .journal.alerte { border-left-color:var(--ambre); }
+  .calme { color:var(--gris); margin:0; font-size:15px; }
+
+  /* Activite recente */
+  .activite { margin-top:44px; }
+  .activite > h2 { margin:0 0 12px; font-size:21px; font-weight:600; font-stretch:87.5%; }
+  .table { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  th { text-align:left; font-weight:600; font-size:14px; color:var(--gris); padding:0 10px 8px 0;
+       border-bottom:2px solid var(--encre); white-space:nowrap; }
+  td { padding:8px 10px 8px 0; border-bottom:1px solid var(--trait); vertical-align:top; }
+  td.heure, td.taille { white-space:nowrap; font-stretch:87.5%; }
+  td.taille { text-align:right; }
+  .cat { font-weight:600; color:var(--acier); }
+  .genre { font-size:13px; padding:1px 6px; border-radius:3px; border:1px solid var(--trait); white-space:nowrap; }
+  .genre.dce { border-color:var(--acier); color:var(--acier); }
+  .pied { margin-top:36px; color:var(--gris); font-size:13px; }
+
+  @media (max-width:900px) {
+    .colonnes { grid-template-columns:1fr; }
+    .chaine { grid-template-columns:1fr; gap:0; }
+    .poste { padding:0 0 22px 46px; }
+    .poste::before { top:30px; bottom:0; left:13px; right:auto; width:4px; height:auto; }
+    .borne { position:absolute; left:0; top:0; }
+    .poste h3 { margin-top:2px; }
+  }
 </style>
 </head>
 <body>
-<header><h1>Service 1 — Collecte des marchés publics</h1><span id="maj">Chargement…</span></header>
-<main>
-  <section class="carte statut" id="statut"><div class="pastille"></div>
-    <div><strong id="statut-titre">…</strong><p id="statut-detail"></p></div></section>
+<div class="cadre">
+  <header class="tete">
+    <div>
+      <p class="source" id="source">Connexion à la base…</p>
+      <h1 id="phrase">Lecture de l'état des services…</h1>
+      <p class="sous" id="sous-phrase"></p>
+    </div>
+  </header>
 
-  <section class="carte"><h2>Annonces détectées aujourd'hui</h2><div class="chiffres" id="chiffres"></div></section>
+  <ol class="chaine" id="chaine" aria-label="Chaîne de traitement, du portail au disque"></ol>
 
-  <div class="deux">
-    <section class="carte"><h2>Problèmes des 2 dernières heures (journal)</h2><pre id="problemes"></pre></section>
-    <section class="carte"><h2>Lanceur et export de la veille</h2><pre id="lanceur"></pre>
-      <p id="export" style="margin:12px 0 0"></p></section>
+  <div class="colonnes">
+    <section class="panneau" aria-labelledby="t-s1">
+      <h2 id="t-s1">Collecte des annonces</h2>
+      <p class="role" id="s1-role">Service 1</p>
+      <div class="barres" id="categories"></div>
+      <h4>Export Excel de la veille</h4>
+      <p class="calme" id="export"></p>
+      <h4>Avertissements des 2 dernières heures</h4>
+      <div id="problemes"></div>
+      <h4>Lanceur</h4>
+      <div id="lanceur"></div>
+    </section>
+
+    <section class="panneau" aria-labelledby="t-s2" id="s2">
+      <h2 id="t-s2">Documents des annonces</h2>
+      <p class="role" id="s2-role">Service 2</p>
+      <dl class="mesures" id="mesures2"></dl>
+      <h4>Fichiers en échec</h4>
+      <div id="echecs"></div>
+      <h4>Avertissements des 2 dernières heures</h4>
+      <div id="problemes2"></div>
+    </section>
   </div>
 
-  <section class="carte"><h2>Dernières annonces détectées</h2>
-    <table><thead><tr><th>Cat.</th><th>Détectée</th><th>Référence</th><th>Objet</th><th>Acheteur</th></tr></thead>
-    <tbody id="recentes"></tbody></table></section>
-</main>
+  <section class="activite" aria-labelledby="t-annonces">
+    <h2 id="t-annonces">Dernières annonces détectées</h2>
+    <div class="table"><table>
+      <thead><tr><th>Cat.</th><th>Détectée</th><th>Référence</th><th>Objet</th><th>Acheteur</th></tr></thead>
+      <tbody id="recentes"></tbody></table></div>
+  </section>
+
+  <section class="activite" aria-labelledby="t-fichiers" id="s2-fichiers">
+    <h2 id="t-fichiers">Derniers fichiers rangés sur le disque</h2>
+    <div class="table"><table>
+      <thead><tr><th>Cat.</th><th>Rangé</th><th>Référence</th><th>Fichier</th><th>Type</th><th style="text-align:right">Taille</th></tr></thead>
+      <tbody id="derniers"></tbody></table></div>
+  </section>
+
+  <p class="pied" id="pied"></p>
+</div>
 <script>
-const TITRES = { en_marche: "En marche", nuit: "Arrêt de nuit", arrete: "ARRÊTÉ" };
+const COULEUR = { en_marche:"var(--vert)", nuit:"var(--nuit)", arrete:"var(--rouge)", ok:"var(--vert)", inconnu:"var(--trait)" };
+const GRAVITE = { arrete:3, inconnu:2, nuit:1, en_marche:0, ok:0 };
+const ETAT_TEXTE = { en_marche:"en marche", nuit:"arrêt de nuit", arrete:"arrêté", ok:"disponible", inconnu:"" };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const $ = id => document.getElementById(id);
+const heure = t => t ? t.slice(6) : "—";              // "04/12 14:19:51" -> "14:19:51"
+const journal = lignes => lignes.length
+  ? `<pre class="journal alerte">${lignes.map(esc).join("<br>")}</pre>`
+  : '<p class="calme">Rien à signaler.</p>';
+
+function phrase(d) {
+  const s2 = d.documents && d.documents.installe ? d.documents : null;
+  const arretes = [d.statut === "arrete" && "la collecte (service 1)", s2 && s2.statut === "arrete" && "les documents (service 2)"].filter(Boolean);
+  if (arretes.length) return ["rouge", arretes.length === 2 ? "Les deux services sont arrêtés." :
+      `Arrêt anormal : ${arretes[0]}.`, "Vérifier la fenêtre du service sur le PC serveur, puis outputs\\\\journal_*.log."];
+  if (d.statut === "nuit") return ["", "Arrêt de nuit.", "Les services reprennent seuls à 7 h 30 (collecte) et 7 h 35 (documents)."];
+  if (s2 && s2.file.abandon) return ["ambre", `Tout tourne, mais ${s2.file.abandon} fichier(s) sont abandonnés.`,
+      "Les relancer : python -m service2_documents.etape12_documents_mongo --reessayer-echecs"];
+  if (!d.export_hier.reussi && new Date().getHours() >= 9) return ["ambre", `Tout tourne, mais l'export du ${d.export_hier.jour} n'a pas réussi.`,
+      "Relancer : python -m service1_collecte.export_jour"];
+  return ["", s2 ? "Les deux services tournent." : "La collecte tourne.",
+      `Dernière collecte à ${heure(d.derniere_collecte)}` + (s2 && s2.derniers[0] ? `, dernier fichier rangé à ${heure(s2.derniers[0].heure)}.` : ".")];
+}
+
+function chaine(d) {
+  const s2 = d.documents && d.documents.installe ? d.documents : null;
+  const totalJour = d.categories.reduce((n, c) => n + c.aujourdhui, 0);
+  const totalBase = d.categories.reduce((n, c) => n + c.total, 0);
+  const postes = [
+    { nom:"Portail", role:"marchespublics.gov.ma", etat: d.statut === "arrete" ? "inconnu" : d.statut === "nuit" ? "nuit" : "ok",
+      mesure: heure(d.derniere_collecte).slice(0, 5), unite:"", note:"dernière lecture" },
+    { nom:"Service 1", role:"collecte toutes les 2 min", etat:d.statut,
+      mesure: totalJour, unite:"annonces", note: `aujourd'hui, ${d.cycles_derniere_heure} cycle${d.cycles_derniere_heure > 1 ? "s" : ""} en 1 h` },
+    { nom:"MongoDB", role:"base " + d.base, etat:"ok",
+      mesure: totalBase.toLocaleString("fr-FR"), unite:"annonces", note:"en base" },
+    s2 ? { nom:"Service 2", role:"recherche et téléchargement", etat:s2.statut,
+      mesure: s2.delai.median === null ? "—" : String(s2.delai.median).replace(".", ","), unite:"min",
+      note: s2.file.annonces ? `délai médian, ${s2.file.annonces} annonce(s) en attente` : "délai médian, rien en attente",
+      alerte: s2.file.annonces > 20 } :
+      { nom:"Service 2", role:"non installé sur ce PC", etat:"inconnu", mesure:"—", unite:"", note:"" },
+    s2 ? { nom:"Disque", role:"dossier documents", etat:"ok",
+      mesure: s2.jour.fichiers, unite:"fichiers", note:`aujourd'hui, ${s2.jour.mo.toLocaleString("fr-FR")} Mo` } :
+      { nom:"Disque", role:"dossier documents", etat:"inconnu", mesure:"—", unite:"", note:"" },
+  ];
+  $("chaine").innerHTML = postes.map((p, i) => {
+    const suivant = postes[i + 1];
+    const pire = suivant && GRAVITE[suivant.etat] > GRAVITE[p.etat] ? suivant.etat : p.etat;
+    return `<li class="poste ${p.etat}" style="--etat:${COULEUR[p.etat]};--lien:${COULEUR[pire]}">
+      <div class="borne" title="${ETAT_TEXTE[p.etat]}"></div>
+      <h3>${esc(p.nom)}</h3><p class="role">${esc(p.role)}${p.etat !== "ok" && ETAT_TEXTE[p.etat] ? ", " + ETAT_TEXTE[p.etat] : ""}</p>
+      <p class="mesure">${esc(p.mesure)}<small>${esc(p.unite)}</small></p>
+      <p class="note ${p.alerte ? "rouge" : ""}">${esc(p.note)}</p></li>`;
+  }).join("");
+}
+
+function service1(d) {
+  $("s1-role").textContent = `Service 1, ${ETAT_TEXTE[d.statut]}. ${d.detail}`;
+  const max = Math.max(1, ...d.categories.map(c => c.aujourdhui));
+  $("categories").innerHTML = d.categories.map(c => `
+    <span class="code">${c.type}</span>
+    <span class="piste" aria-hidden="true"><i style="width:${c.aujourdhui / max * 100}%"></i></span>
+    <span class="n">${c.aujourdhui}</span><span class="base">${c.total.toLocaleString("fr-FR")} en base</span>`).join("");
+  const f = d.export_hier.fichiers;
+  const manquants = Object.keys(f).filter(t => !f[t]);
+  $("export").innerHTML = d.export_hier.reussi
+    ? `<span class="vert">Réussi</span> pour le ${esc(d.export_hier.jour)}, les 5 catégories sont exportées.`
+    : `<span class="rouge">Pas encore réussi</span> pour le ${esc(d.export_hier.jour)}` +
+      (manquants.length ? ` (fichier absent : ${manquants.join(", ")}).` : ".") + " Il se fait le matin, après 7 h 30.";
+  $("problemes").innerHTML = journal(d.problemes);
+  $("lanceur").innerHTML = d.lanceur.length ? `<pre class="journal">${d.lanceur.map(esc).join("<br>")}</pre>`
+    : '<p class="calme">Aucune ligne dans outputs\\\\lanceur.log.</p>';
+}
+
+function service2(s) {
+  const visible = s && s.installe;
+  $("s2").hidden = !visible; $("s2-fichiers").hidden = !visible;
+  if (!visible) return;
+  $("s2-role").textContent = `Service 2, ${ETAT_TEXTE[s.statut]}. ${s.detail}` + (s.dernier_cycle ? ` Dernier cycle à ${heure(s.dernier_cycle)}.` : "");
+  const ligne = (nom, valeur, note = "", classe = "") => `<dt>${nom}</dt><dd class="${classe}">${valeur}${note ? ` <small>${note}</small>` : ""}</dd>`;
+  $("mesures2").innerHTML =
+    ligne("Fichiers rangés aujourd'hui", s.jour.fichiers, `${s.jour.dce} DCE, ${s.jour.avis} avis`) +
+    ligne("Volume aujourd'hui", s.jour.mo.toLocaleString("fr-FR") + " Mo", `${s.file.total.toLocaleString("fr-FR")} fichiers en tout`) +
+    ligne("Délai détection → disque", s.delai.median === null ? "—" : String(s.delai.median).replace(".", ",") + " min",
+          s.delai.max === null ? "" : `médian, max ${String(s.delai.max).replace(".", ",")} min`) +
+    ligne("Annonces pas encore lues", s.file.annonces, "", s.file.annonces > 20 ? "ambre" : "") +
+    ligne("Fichiers à télécharger", s.file.fichiers) +
+    ligne("Échecs réessayés seuls", s.file.echec) +
+    ligne("Abandonnés, à relancer", s.file.abandon, "", s.file.abandon ? "rouge" : "");
+  $("echecs").innerHTML = s.echecs.length ? `<div class="table"><table>
+      <thead><tr><th>Cat.</th><th>Référence</th><th>Erreur</th><th>Nouvel essai</th></tr></thead><tbody>` +
+    s.echecs.map(e => `<tr><td class="cat">${esc(e.type)}</td><td>${esc(e.reference)}${e.statut === "abandon" ? ' <span class="rouge">abandonné</span>' : ""}</td>
+      <td>${esc(e.erreur)}</td><td class="heure">${esc(heure(e.prochain))}</td></tr>`).join("") + "</tbody></table></div>"
+    : '<p class="calme">Aucun fichier en échec.</p>';
+  $("problemes2").innerHTML = journal(s.problemes);
+  $("derniers").innerHTML = s.derniers.map(f => `<tr><td class="cat">${esc(f.type)}</td><td class="heure">${esc(f.heure)}</td>
+      <td>${esc(f.reference)}</td><td>${esc(f.nom)}${f.doublon ? ' <span class="calme">(doublon, déjà présent)</span>' : ""}</td>
+      <td><span class="genre ${f.mode === "dce" ? "dce" : ""}">${f.mode === "dce" ? "DCE" : "avis"}</span></td>
+      <td class="taille">${String(f.taille).replace(".", ",")} Mo</td></tr>`).join("")
+    || '<tr><td colspan="6" class="calme">Aucun fichier rangé pour le moment.</td></tr>';
+}
 
 async function rafraichir() {
   try {
-    const r = await fetch("/api/etat"); const d = await r.json();
-    document.getElementById("statut").className = "carte statut " + d.statut;
-    document.getElementById("statut-titre").textContent = TITRES[d.statut];
-    document.getElementById("statut-detail").textContent =
-      d.detail + (d.derniere_collecte ? " Dernière collecte : " + d.derniere_collecte +
-      " — " + d.cycles_derniere_heure + " cycle(s) sur la dernière heure." : "");
-    document.getElementById("chiffres").innerHTML = d.categories.map(c =>
-      `<div class="chiffre"><b>${c.type}</b><span>${c.aujourdhui}</span><small>${c.total} en base</small></div>`).join("");
-    document.getElementById("problemes").innerHTML = d.problemes.length
-      ? d.problemes.map(esc).join("\\n") : '<span class="vide">Aucun avertissement ni erreur.</span>';
-    document.getElementById("lanceur").innerHTML = d.lanceur.length
-      ? d.lanceur.map(esc).join("\\n") : '<span class="vide">lanceur.log absent.</span>';
-    const f = d.export_hier.fichiers;
-    document.getElementById("export").innerHTML = "Export du " + d.export_hier.jour + " : " +
-      Object.keys(f).map(t => `${t} <span class="${f[t] ? "ok" : "ko"}">${f[t] ? "✓" : "✗"}</span>`).join(" · ");
-    document.getElementById("recentes").innerHTML = d.recentes.map(a =>
-      `<tr><td><span class="tag">${esc(a.type)}</span></td><td>${esc(a.vue)}</td>
+    const r = await fetch("/api/etat");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    const [classe, titre, sous] = phrase(d);
+    $("phrase").className = classe; $("phrase").textContent = titre; $("sous-phrase").textContent = sous;
+    $("source").textContent = `Base ${d.base}, mise à jour à ${d.mise_a_jour.slice(11)} (toutes les 30 s)`;
+    chaine(d); service1(d); service2(d.documents);
+    $("recentes").innerHTML = d.recentes.map(a => `<tr><td class="cat">${esc(a.type)}</td><td class="heure">${esc(a.vue)}</td>
        <td>${a.lien ? `<a href="${esc(a.lien)}" target="_blank" rel="noopener">${esc(a.reference)}</a>` : esc(a.reference)}</td>
        <td>${esc(a.objet)}</td><td>${esc(a.acheteur)}</td></tr>`).join("");
-    document.getElementById("maj").textContent = "Base : " + d.base + " — Mis à jour : " + d.mise_a_jour + " (toutes les 30 s)";
+    $("pied").textContent = "Lecture seule : ce tableau de bord ne modifie ni la base ni les fichiers.";
   } catch (e) {
-    document.getElementById("statut").className = "carte statut arrete";
-    document.getElementById("statut-titre").textContent = "Tableau de bord sans réponse";
-    document.getElementById("statut-detail").textContent = "Vérifier que uvicorn et MongoDB tournent.";
+    $("phrase").className = "rouge";
+    $("phrase").textContent = "Le tableau de bord ne reçoit plus de données.";
+    $("sous-phrase").textContent = "Vérifier que MongoDB tourne et que la fenêtre uvicorn est ouverte, puis recharger la page.";
   }
 }
 rafraichir(); setInterval(rafraichir, 30000);
