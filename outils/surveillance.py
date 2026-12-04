@@ -4,7 +4,7 @@ A lancer toutes les 10 minutes par le Planificateur de taches (lancer_surveillan
 Chaque passage verifie :
   1. service 1 en marche (derniere collecte de moins de 10 min) pendant la journee
   2. erreurs graves recentes dans le journal (blocage, page inattendue, cycle en echec)
-  3. export de la veille present apres 8 h 30
+  3. export de la veille reussi apres 8 h 30 (marqueur outputs/exports_ok/export_<date>.ok)
   4. service 2 en marche (si son journal existe) et fichiers abandonnes
 Une alerte n'est renvoyee qu'au bout de 2 h si le probleme continue ;
 un message "retabli" est envoye quand il disparait.
@@ -86,11 +86,12 @@ def verifier(db) -> dict:
     # 3. Export de la veille (fait le matin au demarrage)
     if datetime.now().strftime("%H:%M") >= "08:30":
         veille = date.today() - timedelta(days=1)
-        manquants = [t for t in CATEGORIES
-                     if not (Path("outputs") / t / f"annonces_{t}_du_{veille:%Y-%m-%d}.xlsx").exists()]
-        if manquants:
-            problemes["export_veille"] = (f"EXPORT DU {veille:%d/%m/%Y} MANQUANT pour "
-                                          f"{', '.join(manquants)}.")
+        # Le service 1 cree ce marqueur seulement si l'export a REUSSI pour les 5 categories
+        # (un fichier Excel peut exister mais etre incomplet : on ne s'y fie pas)
+        marqueur = Path("outputs") / "exports_ok" / f"export_{veille:%Y-%m-%d}.ok"
+        if not marqueur.exists():
+            problemes["export_veille"] = (f"EXPORT DU {veille:%d/%m/%Y} NON REUSSI (pas de marqueur "
+                                          f"{marqueur}). Voir outputs\\journal_temps_reel.log.")
 
     # 4. Service 2 (seulement s'il est installe)
     if JOURNAL_S2.exists() and en_journee():
