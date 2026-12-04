@@ -5,7 +5,7 @@ statut a_telecharger -> telecharge, ou echec (reessaye plus tard) -> abandon.
 """
 from datetime import datetime, timedelta, timezone
 
-from pymongo import ASCENDING
+from pymongo import ASCENDING, DESCENDING
 
 from service2_documents.etape11_stockage import RACINE, cle_stockage
 
@@ -22,6 +22,7 @@ def preparer(db):
     db.documents.create_index([("statut", ASCENDING), ("prochain_essai", ASCENDING)])
     db.documents.create_index("annonce_cle")                # retrouver les fichiers d'une annonce
     db.documents.create_index("sha256")                     # detecter les doublons
+    db.documents.create_index([("statut", ASCENDING), ("annonce_vue", DESCENDING)])
 
 
 def ajouter(db, annonce: dict, url: str, nom: str, mode: str = "direct") -> bool:
@@ -34,6 +35,7 @@ def ajouter(db, annonce: dict, url: str, nom: str, mode: str = "direct") -> bool
             "reference": annonce["reference"], "url": url, "nom": nom, "mode": mode,
             "org_acronyme": annonce.get("org_acronyme"),
             "ref_consultation": annonce.get("ref_consultation"),
+            "annonce_vue": annonce.get("premiere_vue"),  # pour telecharger les plus recentes d'abord
             "statut": "a_telecharger", "essais": 0,
             "cree_le": maintenant(), "prochain_essai": maintenant(),
         }},
@@ -67,9 +69,11 @@ def prendre(db, mode: str = None):
         filtre["mode"] = "dce"
     elif mode == "direct":
         filtre["mode"] = {"$ne": "dce"}
+    # Fichiers des annonces les plus RECENTES d'abord : une nouvelle annonce n'attend pas
+    # derriere un retard (fichiers de la veille, reessais). Sans date : en dernier.
     return db.documents.find_one_and_update(
         filtre, {"$set": {"prochain_essai": maintenant() + RESERVATION}},
-        sort=[("prochain_essai", ASCENDING)])
+        sort=[("annonce_vue", DESCENDING), ("prochain_essai", ASCENDING)])
 
 
 def marquer_ok(db, doc: dict, cle: str, taille: int, sha256: str, type_fichier: str):
