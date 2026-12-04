@@ -53,6 +53,25 @@ def a_traiter(db, limite: int = 20, mode: str = None) -> list:
     return list(db.documents.find(filtre, sort=[("prochain_essai", ASCENDING)], limit=limite))
 
 
+RESERVATION = timedelta(minutes=30)  # un fichier pris par un telechargeur est reserve 30 min
+
+
+def prendre(db, mode: str = None):
+    """Prend UN fichier a telecharger et le reserve, en une seule operation MongoDB (atomique).
+    Deux telechargeurs en parallele ne peuvent donc jamais prendre le meme fichier.
+    La reservation repousse "prochain_essai" de 30 min : si le programme s'arrete en plein
+    telechargement, le fichier redevient disponible tout seul 30 min plus tard.
+    Retourne le document (tel qu'avant la reservation) ou None si la file est vide."""
+    filtre = {"statut": {"$in": ["a_telecharger", "echec"]}, "prochain_essai": {"$lte": maintenant()}}
+    if mode == "dce":
+        filtre["mode"] = "dce"
+    elif mode == "direct":
+        filtre["mode"] = {"$ne": "dce"}
+    return db.documents.find_one_and_update(
+        filtre, {"$set": {"prochain_essai": maintenant() + RESERVATION}},
+        sort=[("prochain_essai", ASCENDING)])
+
+
 def marquer_ok(db, doc: dict, cle: str, taille: int, sha256: str, type_fichier: str):
     doublon = db.documents.find_one({"sha256": sha256, "_id": {"$ne": doc["_id"]}}, {"_id": 1})
     db.documents.update_one({"_id": doc["_id"]}, {"$set": {

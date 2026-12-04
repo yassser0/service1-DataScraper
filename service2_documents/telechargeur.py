@@ -9,7 +9,6 @@ import argparse
 import mimetypes
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
 
 import requests
@@ -21,7 +20,7 @@ from service2_documents.etape14_dce import ouvrir_telechargement_dce
 from service2_documents.etape11_stockage import (chemin_de, cle_stockage, ranger, recevoir,
                                                  zip_valide)
 from service2_documents.etape12_documents_mongo import (a_traiter, bilan, infos_annonce,
-                                                        marquer_echec, marquer_ok, preparer)
+                                                        marquer_echec, marquer_ok, prendre, preparer)
 
 class PanneTemporaire(RuntimeError):
     """Le portail est indisponible (503, 502...) : on reessaiera plus tard, sans abandonner."""
@@ -109,58 +108,115 @@ def telecharger(session, db, doc: dict):
     return cle, taille
 
 
-def passage(session, db, mode: str = None) -> int:
-    """Un passage sur la file d'attente. Retourne le nombre de fichiers traites."""
-    etiquette = {"dce": "[DCE] ", "direct": "[AVIS]"}.get(mode, "")
-    docs = a_traiter(db, mode=mode)
-    for doc in docs:
-        try:
-            cle, taille = telecharger(session, db, doc)
-            print(f"  {etiquette} OK     {doc['type']} {doc['reference']} -> {cle} ({taille / 1024 ** 2:.1f} Mo)")
-        except Bloque:
-            raise  # on ne continue pas si le portail bloque
-        except Exception as erreur:
-            # Panne du portail ou coupure reseau : reessai sans abandon. Autres erreurs : 5 essais.
-            temporaire = isinstance(erreur, PanneTemporaire) or (
-                isinstance(erreur, requests.RequestException) and not isinstance(erreur, requests.HTTPError))
-            marquer_echec(db, doc, str(erreur) or repr(erreur), temporaire)
-            print(f"  {etiquette} {'PANNE ' if temporaire else 'ECHEC '} {doc['type']} {doc['reference']} : "
-                  f"{erreur!r}" + (" (nouvel essai plus tard)" if temporaire else ""))
-        time.sleep(PAUSE_FICHIER)
-    return len(docs)
+def traiter_un(session, db, doc: dict, etiquette: str = ""):
+    """Telecharge un fichier deja reserve et note le resultat (OK, panne ou echec)."""
+    try:
+        cle, taille = telecharger(session, db, doc)
+        print(f"  {etiquette} OK     {doc['type']} {doc['reference']} -> {cle} ({taille / 1024 ** 2:.1f} Mo)")
+        return True
+    except Bloque:
+        # On libere le fichier (il sera repris apres la pause) et on previent l'appelant
+        db.documents.update_one({"_id": doc["_id"]}, {"$set": {"prochain_essai": doc["prochain_essai"]}})
+        raise
+    except Exception as erreur:
+        # Panne du portail ou coupure reseau : reessai sans abandon. Autres erreurs : 5 essais.
+        temporaire = isinstance(erreur, PanneTemporaire) or (
+            isinstance(erreur, requests.RequestException) and not isinstance(erreur, requests.HTTPError))
+        marquer_echec(db, doc, str(erreur) or repr(erreur), temporaire)
+        print(f"  {etiquette} {'PANNE ' if temporaire else 'ECHEC '} {doc['type']} {doc['reference']} : "
+              f"{erreur!r}" + (" (nouvel essai plus tard)" if temporaire else ""))
+        return False
 
 
-def telecharger_en_parallele(db) -> int:
-    """Deux files en meme temps, chacune avec sa propre session :
-    les DCE (gros .zip, retrait) et les avis (petits fichiers directs).
-    Un gros DCE ne bloque donc plus les avis. Si le portail bloque, tout s'arrete."""
-    arret = threading.Event()
+class Telechargeurs:
+    """Telechargeurs qui tournent EN FOND, en continu, pendant que le service 2 cherche
+    les fichiers des nouvelles annonces : un fichier est telecharge des qu'il entre dans la file.
 
-    def vider(mode: str) -> int:
-        session, total = creer_session(), 0
-        while not arret.is_set():
+    workers_dce ouvriers pour les DCE (gros .zip, retrait) + 1 ouvrier pour les avis.
+    Chaque ouvrier a sa propre session et RESERVE son fichier dans MongoDB (prendre),
+    donc deux ouvriers ne prennent jamais le meme fichier.
+    Si le portail bloque (403/429), tous les ouvriers s'arretent et 'bloque' contient l'erreur."""
+
+    def __init__(self, db, workers_dce: int = 2, attente_vide: int = 5):
+        self.db = db
+        self.attente_vide = attente_vide   # secondes d'attente quand la file est vide
+        self.arret = threading.Event()
+        self.bloque = None                 # l'erreur Bloque, si le portail a bloque
+        self.compteur = 0                  # fichiers traites (OK + echecs)
+        self.verrou = threading.Lock()
+        modes = ["dce"] * workers_dce + ["direct"]
+        self.threads = [threading.Thread(target=self._ouvrier, args=(m, i + 1), daemon=True,
+                                         name=f"telechargeur-{m}-{i + 1}") for i, m in enumerate(modes)]
+
+    def demarrer(self):
+        for t in self.threads:
+            t.start()
+        return self
+
+    def arreter(self, attente: float = 120):
+        """Demande l'arret. Un telechargement en cours se termine (au plus 'attente' secondes)."""
+        self.arret.set()
+        fin = time.monotonic() + attente
+        for t in self.threads:
+            t.join(max(0.0, fin - time.monotonic()))
+
+    def actifs(self) -> bool:
+        return any(t.is_alive() for t in self.threads)
+
+    def traites_depuis(self, avant: int) -> int:
+        with self.verrou:
+            return self.compteur - avant
+
+    def _ouvrier(self, mode: str, numero: int):
+        etiquette = "[DCE] " if mode == "dce" else "[AVIS]"
+        session = creer_session()
+        while not self.arret.is_set():
             try:
-                traites = passage(session, db, mode)
-            except Bloque:
-                arret.set()  # previent l'autre file
-                raise
-            total += traites
-            if traites == 0:
-                break
-        return total
+                doc = prendre(self.db, mode)
+            except Exception as erreur:  # MongoDB indisponible un instant
+                print(f"  {etiquette} erreur MongoDB : {erreur!r}")
+                self.arret.wait(self.attente_vide)
+                continue
+            if doc is None:
+                self.arret.wait(self.attente_vide)  # file vide : on regarde a nouveau dans 5 s
+                continue
+            try:
+                ok = traiter_un(session, self.db, doc, etiquette)
+            except Bloque as erreur:
+                self.bloque = erreur
+                self.arret.set()  # previent les autres ouvriers
+                return
+            except Exception as erreur:  # imprevu : on note et on continue avec une session neuve
+                print(f"  {etiquette} erreur imprevue : {erreur!r}")
+                ok = False
+                session = creer_session()
+            with self.verrou:
+                self.compteur += 1
+            if not ok:
+                session = creer_session()  # apres une coupure, on repart d'une session propre
+            self.arret.wait(PAUSE_FICHIER)  # politesse envers le portail
 
-    with ThreadPoolExecutor(max_workers=2) as executeur:
-        taches = [executeur.submit(vider, mode) for mode in ("dce", "direct")]
-        resultats = [t.exception() or t.result() for t in taches]
-    for r in resultats:
-        if isinstance(r, Exception):
-            raise r
-    return sum(resultats)
+
+def telecharger_en_parallele(db, workers_dce: int = 2) -> int:
+    """Vide la file une fois (pour les tests et --une-fois), avec les memes ouvriers.
+    Retourne le nombre de fichiers traites. Leve Bloque si le portail bloque."""
+    equipe = Telechargeurs(db, workers_dce, attente_vide=1).demarrer()
+    while equipe.actifs():
+        # on s'arrete quand la file est vide et que plus personne ne telecharge
+        if a_traiter(db, limite=1) == [] and not equipe.arret.is_set():
+            time.sleep(PAUSE_FICHIER + 1)
+            if a_traiter(db, limite=1) == []:
+                equipe.arreter(attente=24 * 3600)
+        time.sleep(1)
+    if equipe.bloque:
+        raise equipe.bloque
+    return equipe.compteur
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--une-fois", action="store_true", help="un seul passage puis arret")
+    parser.add_argument("--workers-dce", type=int, default=2, help="DCE telecharges en meme temps")
     args = parser.parse_args()
 
     db = connecter()
@@ -169,7 +225,7 @@ def main():
 
     while True:
         try:
-            traites = telecharger_en_parallele(db)
+            traites = telecharger_en_parallele(db, args.workers_dce)
         except Bloque as erreur:
             print(f"  BLOQUE par le portail : {erreur}. Pause de 30 min.")
             if args.une_fois:
