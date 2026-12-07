@@ -14,12 +14,12 @@ from urllib.parse import unquote
 import requests
 
 from commun.controle import Bloque, controler, sauvegarder
-from commun.etape1_session import creer_session, requete
-from commun.etape8_mongo import connecter
-from service2_documents.etape14_dce import ouvrir_telechargement_dce
-from service2_documents.etape11_stockage import (chemin_de, cle_stockage, ranger, recevoir,
+from commun.session import creer_session, requete
+from commun.mongo import connecter
+from service2_documents.dce import ouvrir_telechargement_dce
+from service2_documents.stockage import (chemin_de, cle_stockage, ranger, recevoir,
                                                  zip_valide)
-from service2_documents.etape12_documents_mongo import (a_traiter, bilan, infos_annonce,
+from service2_documents.file_documents import (a_traiter, bilan, infos_annonce,
                                                         marquer_echec, marquer_ok, prendre, preparer)
 
 class PanneTemporaire(RuntimeError):

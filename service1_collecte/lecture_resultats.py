@@ -1,5 +1,5 @@
 
-"""Etape 3 : lire les annonces d'une page de resultats (sans reseau)."""
+"""Service 1 - lecture des resultats : lire les annonces d'une page de resultats (sans reseau)."""
 import json
 import re
 from pathlib import Path
@@ -88,7 +88,7 @@ def main():
         source = OUTPUT_DIR / f"resultats_{t}.html"
 
         if not source.exists():
-            print(f"\n{t} : {source} absent (lancez l'etape 2)")
+            print(f"\n{t} : {source} absent (lancez d'abord recherche.py)")
             continue
 
         try:

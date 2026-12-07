@@ -16,12 +16,12 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from commun.controle import PageInattendue, classer
-from commun.etape1_session import creer_session
-from service1_collecte.etape2_recherche import TYPES
-from service1_collecte.etape4_pagination import parcourir
-from service1_collecte.etape5_nettoyage import en_date, nettoyer
-from commun.etape8_mongo import connecter, enregistrer
-from service1_collecte.etape9_export_excel import COLONNES_AO, COLONNES_AUTRES, COULEUR_ENTETE, ecrire
+from commun.session import creer_session
+from service1_collecte.recherche import TYPES
+from service1_collecte.pagination import parcourir
+from service1_collecte.nettoyage import en_date, nettoyer
+from commun.mongo import connecter, enregistrer
+from service1_collecte.export_excel import COLONNES_AO, COLONNES_AUTRES, COULEUR_ENTETE, ecrire
 
 DUREE_AFFICHAGE = timedelta(days=1095)
 PAGES_MAX = 200  # securite : on ne lit jamais plus de 10 000 annonces par categorie

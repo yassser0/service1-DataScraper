@@ -5,13 +5,13 @@ Pour chaque annonce detectee par le service 1 pendant les N dernieres minutes :
   - ses fichiers sont-ils telecharges ?
   - combien de temps entre la detection (service 1) et le fichier sur le disque (service 2) ?
 
-Lancement :  python -m outils.verifier_chaine --minutes 60
+Lancement :  python -m verifications.verifier_chaine --minutes 60
 """
 import argparse
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
-from commun.etape8_mongo import connecter
+from commun.mongo import connecter
 
 
 def minutes(d: timedelta) -> float:

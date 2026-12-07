@@ -1,4 +1,4 @@
-"""Service 2 - etape 11 : ou ranger les fichiers telecharges.
+"""Service 2 - stockage : ou ranger les fichiers telecharges.
 
 Pour l'instant : sur le disque, dans le dossier documents/.
 Plus tard : Cloudflare R2 (on gardera les memes fonctions, seul l'interieur changera).

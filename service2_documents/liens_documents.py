@@ -1,4 +1,4 @@
-"""Service 2 - etape 13 : trouver les fichiers d'une annonce et les mettre dans la file.
+"""Service 2 - liens des documents : trouver les fichiers d'une annonce et les mettre dans la file.
 
 Lit la page de detail de chaque annonce, repere les liens vers des fichiers
 et les ajoute dans la collection "documents" (statut a_telecharger).
@@ -6,12 +6,12 @@ Le telechargeur s'occupe ensuite du telechargement.
 
 Ce qu'on trouve sur le portail :
   - PV, RD, DR, RA : "Avis complementaire en ligne" (EntrepriseDownloadAvisJAL&idAvis=...)
-  - AO : le DCE (formulaire de retrait, voir etape 14), seulement avec --avec-dce
+  - AO : le DCE (formulaire de retrait, voir dce.py), seulement avec --avec-dce
   - les liens d'avis avec idAvis vide sont ignores (le portail renvoie sa page d'accueil)
 
 Lancement :
-    python -m service2_documents.etape13_liens_documents                 -> simulation, rien n'est ajoute
-    python -m service2_documents.etape13_liens_documents --ajouter       -> ajoute dans la file
+    python -m service2_documents.liens_documents                 -> simulation, rien n'est ajoute
+    python -m service2_documents.liens_documents --ajouter       -> ajoute dans la file
     options : --categories PV RD  --limite 5  --avec-dce  --inspecter-dce
 """
 import argparse
@@ -24,11 +24,11 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from commun.controle import Bloque, PageInattendue, controler
-from commun.etape1_session import creer_session, requete
-from commun.etape8_mongo import connecter
-from service2_documents.etape11_stockage import nom_propre
-from service2_documents.etape12_documents_mongo import ajouter, preparer
-from service2_documents.etape14_dce import identite, url_dce
+from commun.session import creer_session, requete
+from commun.mongo import connecter
+from service2_documents.stockage import nom_propre
+from service2_documents.file_documents import ajouter, preparer
+from service2_documents.dce import identite, url_dce
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 # Tous les types de fichiers courants dans les marches publics

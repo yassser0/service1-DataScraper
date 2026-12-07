@@ -14,9 +14,9 @@ Configuration dans le .env :
     TELEGRAM_CHAT_ID=123456789       (voir --chat-id)
 
 Lancement :
-    python -m outils.surveillance --test      -> envoie un message de test
-    python -m outils.surveillance --chat-id   -> affiche ton chat_id (apres avoir ecrit au bot)
-    python -m outils.surveillance             -> un passage de verification
+    python -m supervision.surveillance --test      -> envoie un message de test
+    python -m supervision.surveillance --chat-id   -> affiche ton chat_id (apres avoir ecrit au bot)
+    python -m supervision.surveillance             -> un passage de verification
 """
 import argparse
 import json
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import requests
 
-from commun.etape8_mongo import connecter  # charge aussi le .env
+from commun.mongo import connecter  # charge aussi le .env
 from commun.notification import envoyer
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]

@@ -1,4 +1,4 @@
-"""Etape 5 : nettoyer les annonces et leur donner une cle unique."""
+"""Service 1 - nettoyage : nettoyer les annonces et leur donner une cle unique."""
 import hashlib
 import json
 import re
@@ -72,7 +72,7 @@ def nettoyer(a: dict) -> dict:
 def main():
     fichiers = sorted(Path("outputs").glob("liste_*.json"))
     if not fichiers:
-        print("Aucun fichier outputs/liste_*.json : lancez l'etape 4.")
+        print("Aucun fichier outputs/liste_*.json : lancez d'abord pagination.py.")
     for source in fichiers:
         brutes = json.loads(source.read_text(encoding="utf-8"))
         propres = {p["cle"]: p for p in map(nettoyer, brutes)}

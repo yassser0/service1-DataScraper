@@ -21,10 +21,10 @@ from openpyxl import Workbook
 
 from service1_collecte.collecte import collecter
 from commun.controle import classer
-from service1_collecte.etape2_recherche import TYPES
-from commun.etape8_mongo import connecter, enregistrer
+from service1_collecte.recherche import TYPES
+from commun.mongo import connecter, enregistrer
 from commun.notification import envoyer, envoyer_excels
-from service1_collecte.etape9_export_excel import ajouter_feuille
+from service1_collecte.export_excel import ajouter_feuille
 from service1_collecte.export_jour import exporter_jour
 
 PAUSE_MAX = 30 * 60  # en cas de blocage, on espace les cycles jusqu'a 30 min
@@ -156,7 +156,7 @@ def verification_automatique(db, jour: date):
     """Apres l'export : compare la journee avec ce que le temps reel a capte, resultat sur Telegram.
     Ne fait jamais planter le service (simple information)."""
     try:
-        from outils.verifier_journee import analyser, resume_telegram
+        from verifications.verifier_journee import analyser, resume_telegram
         depuis = datetime.combine(jour, heure(7, 45))  # delais mesures apres le demarrage du matin
         message = resume_telegram(analyser(db, jour, depuis), jour)
         log.info(message)

@@ -4,7 +4,7 @@ Compare l'export du jour (annonces_<CAT>_du_<jour>.xlsx, la reference relue sur 
 portail le lendemain matin) avec les annonces enregistrees dans MongoDB par le temps reel.
 
 Usage :
-    python -m outils.verifier_journee --jour 2026-12-02 --depuis 12:02
+    python -m verifications.verifier_journee --jour 2026-12-02 --depuis 12:02
 Elle est aussi lancee automatiquement par le service 1 apres l'export du matin,
 avec le resultat envoye sur Telegram (voir resume_telegram).
 """
@@ -16,7 +16,7 @@ from statistics import median
 
 from openpyxl import load_workbook
 
-from commun.etape8_mongo import connecter
+from commun.mongo import connecter
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 
@@ -124,7 +124,7 @@ def resume_telegram(resultats: dict, jour: date) -> str:
                 f"({detail}){delai}.")
     return (f"⚠️ Verification du {jour:%d/%m/%Y} : {ratees} annonce(s) ratee(s) par le temps reel "
             f"(rattrapees par l'export). {temps_reel}/{total} en temps reel ({detail}){delai}. "
-            f"Detail : python -m outils.verifier_journee --jour {jour.isoformat()}")
+            f"Detail : python -m verifications.verifier_journee --jour {jour.isoformat()}")
 
 
 def main():

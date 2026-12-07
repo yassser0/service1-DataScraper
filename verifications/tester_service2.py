@@ -1,22 +1,22 @@
 """Petit test du service 2 : 1 annonce par categorie, de bout en bout.
 
   1) prend 1 annonce pas encore traitee par categorie (AO, PV, RD, DR, RA)
-  2) cherche ses fichiers (etape 13) et les telecharge (telechargeur)
+  2) cherche ses fichiers (liens_documents) et les telecharge (telechargeur)
   3) verifie 8 points et affiche OK / ECHEC
 
 Lancement :
-    python -m outils.tester_service2              (sans DCE : aucun retrait)
-    python -m outils.tester_service2 --avec-dce   (avec DCE : 1 retrait pour l'AO)
+    python -m verifications.tester_service2              (sans DCE : aucun retrait)
+    python -m verifications.tester_service2 --avec-dce   (avec DCE : 1 retrait pour l'AO)
 """
 import argparse
 import hashlib
 import time
 
-from commun.etape1_session import creer_session
-from commun.etape8_mongo import connecter
-from service2_documents.etape11_stockage import EN_COURS, chemin_de, zip_valide
-from service2_documents.etape12_documents_mongo import preparer
-from service2_documents.etape13_liens_documents import CATEGORIES, traiter_annonce
+from commun.session import creer_session
+from commun.mongo import connecter
+from service2_documents.stockage import EN_COURS, chemin_de, zip_valide
+from service2_documents.file_documents import preparer
+from service2_documents.liens_documents import CATEGORIES, traiter_annonce
 from service2_documents.telechargeur import telecharger_en_parallele
 
 
@@ -44,7 +44,7 @@ def main():
     debut = time.monotonic()
 
     # 1) Une annonce par categorie, pas encore traitee
-    print("1) Recherche des fichiers (etape 13)")
+    print("1) Recherche des fichiers (liens_documents)")
     annonces = []
     # Sans DCE, on ne teste pas les AO : leur seul fichier est le DCE
     # (et on les laisse "non traites" pour le jour ou les DCE seront actives)

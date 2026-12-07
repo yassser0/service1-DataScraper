@@ -1,4 +1,4 @@
-"""Service 2 - etape 14 : telecharger le DCE (dossier de consultation).
+"""Service 2 - DCE : telecharger le DCE (dossier de consultation).
 
 Sur le portail, le DCE passe par un "retrait" :
   1) ouvrir le formulaire de retrait,
@@ -14,9 +14,9 @@ Identite a mettre dans le .env (jamais sur GitHub) :
 import os
 
 from commun.controle import sauvegarder
-from commun.etape1_session import requete
-import commun.etape8_mongo  # noqa: F401  (charge le .env)
-from service1_collecte.etape2_recherche import lire_formulaire
+from commun.session import requete
+import commun.mongo  # noqa: F401  (charge le .env)
+from service1_collecte.recherche import lire_formulaire
 
 BASE = "https://www.marchespublics.gov.ma/index.php"
 F = "ctl0$CONTENU_PAGE$EntrepriseFormulaireDemande$"

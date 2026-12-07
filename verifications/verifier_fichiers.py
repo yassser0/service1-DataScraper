@@ -7,17 +7,17 @@ Pour chaque annonce detectee par le service 1 ce jour-la :
   4. chaque fichier telecharge est-il bien sur le disque ?  (sinon : ABSENT DU DISQUE)
   5. l'annonce a-t-elle ete modifiee APRES la recherche ?   (rectificatif : nouveaux fichiers possibles)
 
-Lancement :  python -m outils.verifier_fichiers                 (aujourd'hui)
-             python -m outils.verifier_fichiers --jour 2026-12-04
-             python -m outils.verifier_fichiers --telegram      (envoie aussi le resume sur Telegram)
+Lancement :  python -m verifications.verifier_fichiers                 (aujourd'hui)
+             python -m verifications.verifier_fichiers --jour 2026-12-04
+             python -m verifications.verifier_fichiers --telegram      (envoie aussi le resume sur Telegram)
 """
 import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from commun.etape8_mongo import connecter
+from commun.mongo import connecter
 from commun.notification import envoyer
-from service2_documents.etape11_stockage import chemin_de
+from service2_documents.stockage import chemin_de
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 MAX_LISTE = 10  # references affichees par probleme

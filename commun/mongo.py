@@ -1,4 +1,4 @@
-"""Etape 8 : enregistrer les annonces nettoyees dans MongoDB."""
+"""Commun - MongoDB : enregistrer les annonces nettoyees dans MongoDB."""
 import json
 import os
 from datetime import datetime, timezone
@@ -62,7 +62,7 @@ def enregistrer(db, annonces: list, type_annonce: str) -> dict:
 def main():
     fichiers = sorted(Path("outputs").glob("propre_*.json"))
     if not fichiers:
-        print("Aucun fichier outputs/propre_*.json : lancez l'etape 5 ou 7.")
+        print("Aucun fichier outputs/propre_*.json : lancez d'abord nettoyage.py.")
         return
     db = connecter()
     print(f"Connecte a {MONGO_URI} / base {MONGO_DB}")

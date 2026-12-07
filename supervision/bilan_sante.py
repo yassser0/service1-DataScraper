@@ -1,8 +1,8 @@
 """Bilan de sante : verifie en une commande que tout est en place et fonctionne.
 
 Lancement (sur le PC du service, a la racine du projet) :
-    python -m outils.bilan_sante              -> tous les controles
-    python -m outils.bilan_sante --telegram   -> en plus, envoie un message de test
+    python -m supervision.bilan_sante              -> tous les controles
+    python -m supervision.bilan_sante --telegram   -> en plus, envoie un message de test
 """
 import argparse
 import os
@@ -11,7 +11,7 @@ import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from commun.etape8_mongo import connecter  # charge aussi le .env
+from commun.mongo import connecter  # charge aussi le .env
 from commun.verrou import verrou_unique
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]

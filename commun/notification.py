@@ -19,7 +19,7 @@ from pathlib import Path
 
 import requests
 
-import commun.etape8_mongo  # noqa: F401  (charge le .env)
+import commun.mongo  # noqa: F401  (charge le .env)
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 TAILLE_MAX = 50 * 1024 ** 2  # limite d'envoi d'un fichier par un bot Telegram

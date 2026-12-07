@@ -3,7 +3,7 @@
 En meme temps :
   - EN FOND, en continu : les telechargeurs (2 DCE en parallele + 1 pour les avis)
     prennent les fichiers de la file "documents" des qu'ils y entrent ;
-  - au premier plan, en cycles : etape 13, pour les annonces pas encore traitees,
+  - au premier plan, en cycles : liens_documents, pour les annonces pas encore traitees,
     cherche les fichiers -> file "documents". S'il n'y avait aucune nouvelle annonce,
     attend 1 minute ; sinon recommence tout de suite.
 
@@ -22,13 +22,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from commun.controle import Bloque, PageInattendue
-from commun.etape1_session import creer_session
-from commun.etape8_mongo import connecter
+from commun.session import creer_session
+from commun.mongo import connecter
 from commun.notification import envoyer
 from commun.verrou import verrou_unique
-from service2_documents.etape12_documents_mongo import a_traiter, bilan, preparer
-from service2_documents.etape13_liens_documents import CATEGORIES, traiter_annonce
-from service2_documents.etape14_dce import identite
+from service2_documents.file_documents import a_traiter, bilan, preparer
+from service2_documents.liens_documents import CATEGORIES, traiter_annonce
+from service2_documents.dce import identite
 from service2_documents.telechargeur import Telechargeurs
 
 JOURNAL = Path("outputs") / "journal_service2.log"
@@ -45,7 +45,7 @@ def configurer_journal():
 
 
 def chercher_fichiers(session, db, depuis: datetime, limite: int, avec_dce: bool) -> tuple:
-    """Etape 13 sur les annonces vues depuis 'depuis' et pas encore traitees."""
+    """Recherche des fichiers (liens_documents) sur les annonces vues depuis 'depuis' et pas encore traitees."""
     annonces_vues, ajoutes = 0, 0
     # Sans DCE, on ne touche pas aux AO (leur seul fichier est le DCE) :
     # ils restent "non traites" et seront pris le jour ou --avec-dce sera active

@@ -1,4 +1,4 @@
-"""Etape 1 : ouvrir la page de recherche et recuperer le PRADO_PAGESTATE."""
+"""Commun - session HTTP : ouvrir la page de recherche et recuperer le PRADO_PAGESTATE."""
 import time
 
 import requests

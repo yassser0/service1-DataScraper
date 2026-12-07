@@ -1,4 +1,4 @@
-"""Etape 2 : obtenir la premiere page de resultats de chaque type."""
+"""Service 1 - recherche : obtenir la premiere page de resultats de chaque type."""
 import re
 import sys
 import time
@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from commun.etape1_session import creer_session, requete
+from commun.session import creer_session, requete
 
 BASE = ("https://www.marchespublics.gov.ma/index.php"
         "?page=entreprise.EntrepriseAdvancedSearch")

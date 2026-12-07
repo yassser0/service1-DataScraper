@@ -1,4 +1,4 @@
-"""Etape 9 : exporter les annonces de MongoDB dans Excel (meme style que vos fichiers)."""
+"""Service 1 - export Excel : exporter les annonces de MongoDB dans Excel (meme style que vos fichiers)."""
 import argparse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,7 +8,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from commun.etape8_mongo import connecter
+from commun.mongo import connecter
 
 COULEUR_ENTETE = "7A5C00"  # brun de votre fichier
 # (titre, cle, largeur) : memes colonnes et largeurs que votre fichier

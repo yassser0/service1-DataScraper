@@ -1,4 +1,4 @@
-"""Service 2 - etape 12 : la collection MongoDB "documents".
+"""Service 2 - file des documents : la collection MongoDB "documents".
 
 Un document = un fichier d'une annonce. Elle sert aussi de file d'attente :
 statut a_telecharger -> telecharge, ou echec (reessaye plus tard) -> abandon.
@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from pymongo import ASCENDING, DESCENDING
 
-from service2_documents.etape11_stockage import RACINE, cle_stockage
+from service2_documents.stockage import RACINE, cle_stockage
 
 ESSAIS_MAX = 5
 ATTENTE_ECHEC = timedelta(minutes=10)  # cahier des charges : reprise toutes les 10 min
@@ -208,7 +208,7 @@ def verifier_doublons(db):
 
 if __name__ == "__main__":
     import argparse
-    from commun.etape8_mongo import connecter
+    from commun.mongo import connecter
     parser = argparse.ArgumentParser()
     parser.add_argument("--reessayer-echecs", action="store_true",
                         help="remettre les echecs a telecharger tout de suite")

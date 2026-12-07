@@ -4,3 +4,5 @@ pymongo
 python-dotenv
 openpyxl
 tzdata
+fastapi
+uvicorn

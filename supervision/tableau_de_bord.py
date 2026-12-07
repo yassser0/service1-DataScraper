@@ -1,6 +1,6 @@
 """Tableau de bord local des services 1 (collecte) et 2 (documents), en lecture seule.
 
-Lancement (depuis la racine du projet) :  uvicorn outils.tableau_de_bord:app --port 8000
+Lancement (depuis la racine du projet) :  uvicorn supervision.tableau_de_bord:app --port 8000
 Puis ouvrir : http://localhost:8000
 """
 from datetime import datetime, timedelta, timezone
@@ -10,7 +10,7 @@ from statistics import median
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-from commun.etape8_mongo import connecter
+from commun.mongo import connecter
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 JOURNAL = Path("outputs") / "journal_temps_reel.log"
@@ -360,7 +360,7 @@ function phrase(d) {
       `Arrêt anormal : ${arretes[0]}.`, "Vérifier la fenêtre du service sur le PC serveur, puis outputs\\\\journal_*.log."];
   if (d.statut === "nuit") return ["", "Arrêt de nuit.", "Les services reprennent seuls à 7 h 30 (collecte) et 7 h 35 (documents)."];
   if (s2 && s2.file.abandon) return ["ambre", `Tout tourne, mais ${s2.file.abandon} fichier(s) sont abandonnés.`,
-      "Les relancer : python -m service2_documents.etape12_documents_mongo --reessayer-echecs"];
+      "Les relancer : python -m service2_documents.file_documents --reessayer-echecs"];
   if (!d.export_hier.reussi && new Date().getHours() >= 9) return ["ambre", `Tout tourne, mais l'export du ${d.export_hier.jour} n'a pas réussi.`,
       "Relancer : python -m service1_collecte.export_jour"];
   return ["", s2 ? "Les deux services tournent." : "La collecte tourne.",

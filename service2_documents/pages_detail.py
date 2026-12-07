@@ -1,8 +1,8 @@
-"""Service 2 - etape 10 : sauvegarder une page de detail par categorie.
+"""Service 2 - pages de detail : sauvegarder une page de detail par categorie.
 
 But : voir OU se trouvent les fichiers (avis, PV, rapports...) dans la page de detail,
 telle que le script la recoit (pas le navigateur).
-Lancement :  python -m service2_documents.etape10_pages_detail
+Lancement :  python -m service2_documents.pages_detail
 """
 import re
 import time
@@ -11,8 +11,8 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 
 from commun.controle import controler
-from commun.etape1_session import creer_session, requete
-from commun.etape8_mongo import connecter
+from commun.session import creer_session, requete
+from commun.mongo import connecter
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 DOSSIER = Path("outputs") / "details"

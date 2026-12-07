@@ -1,4 +1,4 @@
-"""Etape 4 : 50 resultats par page et parcours des pages."""
+"""Service 1 - pagination : 50 resultats par page et parcours des pages."""
 import argparse
 import json
 import random
@@ -10,9 +10,9 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 
 from commun.controle import PageInattendue, controler, sans_resultat
-from commun.etape1_session import creer_session, requete
-from service1_collecte.etape2_recherche import TYPES, lire_formulaire, rechercher
-from service1_collecte.etape3_parse import lire_page
+from commun.session import creer_session, requete
+from service1_collecte.recherche import TYPES, lire_formulaire, rechercher
+from service1_collecte.lecture_resultats import lire_page
 
 R = "ctl0$CONTENU_PAGE$resultSearch$"
 
