@@ -2,7 +2,8 @@
 
     http://localhost:8000/recherche            la page
     http://localhost:8000/api/recherche?q=...  les resultats (JSON)
-    http://localhost:8000/api/recherche.csv?q=...  TOUS les resultats, en CSV (pour Excel)
+    http://localhost:8000/api/recherche.xlsx?q=... TOUS les resultats, en Excel mis en forme
+    http://localhost:8000/api/recherche.csv?q=...  TOUS les resultats, en CSV
     http://localhost:8000/fichier/<id>         telecharger un fichier d'une annonce
 
 Lecture seule : la page ne modifie ni MongoDB, ni l'index, ni les fichiers.
@@ -10,7 +11,7 @@ Lecture seule : la page ne modifie ni MongoDB, ni l'index, ni les fichiers.
 import csv
 import io
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote
@@ -20,7 +21,10 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+from openpyxl import Workbook
+
 from commun.mongo import connecter as connecter_mongo
+from service1_collecte.export_excel import ajouter_feuille
 from service2_documents.stockage import RACINE, chemin_de
 from service3_recherche.chercher import construire_requete
 from service3_recherche.connexion import INDEX, connecter
@@ -112,6 +116,21 @@ def api_recherche(q: str = "", type: Optional[List[str]] = Query(None), referenc
     }
 
 
+def toutes_les_annonces(requete: dict):
+    """Toutes les annonces de la recherche, par paquets de 1000 (search_after) : pas de limite."""
+    requete = dict(requete, size=1000)
+    for inutile in ("highlight", "aggs", "from"):
+        requete.pop(inutile, None)
+    requete["sort"] = requete["sort"] + [{"cle": "asc"}]  # ordre stable pour lire page apres page
+    while True:
+        hits = client().search(index=INDEX, body=requete)["hits"]["hits"]
+        for h in hits:
+            yield h["_source"]
+        if len(hits) < requete["size"]:
+            return
+        requete["search_after"] = hits[-1]["sort"]
+
+
 COLONNES_CSV = ["Catégorie", "Référence", "Objet", "Estimation TTC (DH)", "Lieu d'exécution",
                 "Procédure", "Acheteur public", "Date limite", "Détectée le", "Fichiers", "DCE", "Lien"]
 
@@ -139,42 +158,87 @@ def api_recherche_csv(q: str = "", type: Optional[List[str]] = Query(None), refe
                       ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence"):
     """TOUS les resultats de la recherche (pas seulement les 20 affiches), en CSV pour Excel."""
     requete = requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-                         limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, taille=1000)
-    for inutile in ("highlight", "aggs", "from"):
-        requete.pop(inutile, None)
-    requete["sort"] = requete["sort"] + [{"cle": "asc"}]  # ordre stable pour lire page apres page
-
+                         limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri)
     sortie = io.StringIO()
     ecrivain = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     ecrivain.writerow(COLONNES_CSV)
-    while True:  # par paquets de 1000 (search_after) : pas de limite au nombre d'annonces
-        try:
-            hits = client().search(index=INDEX, body=requete)["hits"]["hits"]
-        except HTTPException:
-            raise
-        except Exception as e:
-            return JSONResponse({"erreur": f"L'export a echoue : {e!r}"[:300]}, status_code=503)
-        for h in hits:
-            a = h["_source"]
+    try:
+        for a in toutes_les_annonces(requete):
             ecrivain.writerow([
                 a.get("type"), a.get("reference"), a.get("objet"), montant_fr(a.get("estimation")),
                 a.get("lieu_execution"), a.get("procedure"), a.get("acheteur"),
                 date_fr(a.get("date_limite")), date_fr(a.get("premiere_vue")),
                 a.get("nb_documents") or 0, "oui" if a.get("a_dce") else "non", a.get("lien")])
-        if len(hits) < requete["size"]:
-            break
-        requete["search_after"] = hits[-1]["sort"]
-
-    mots = re.sub(r"[^\w]+", "_", q.strip(), flags=re.UNICODE).strip("_")[:40] or "toutes"
-    horodatage = f"{datetime.now():%Y-%m-%d_%H%M}"
-    nom = f"annonces_{mots}_{horodatage}.csv"
-    # Un en-tete HTTP n'accepte pas l'arabe tel quel : nom encode (filename*) + nom de secours ASCII
-    mots_ascii = re.sub(r"[^A-Za-z0-9_]", "", mots).strip("_") or "recherche"
-    secours = f"annonces_{mots_ascii}_{horodatage}.csv"
+    except HTTPException:
+        raise
+    except Exception as e:
+        return JSONResponse({"erreur": f"L'export a echoue : {e!r}"[:300]}, status_code=503)
     return Response("\ufeff" + sortie.getvalue(),  # BOM : Excel lit les accents et l'arabe correctement
                     media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition":
-                             f"attachment; filename=\"{secours}\"; filename*=UTF-8''{quote(nom)}"})
+                    headers={"Content-Disposition": disposition(q, "csv")})
+
+
+def disposition(q: str, extension: str) -> str:
+    """Nom du fichier telecharge. Un en-tete HTTP n'accepte pas l'arabe tel quel :
+    nom encode (filename*) + nom de secours sans accents ni arabe (filename)."""
+    mots = re.sub(r"[^\w]+", "_", q.strip(), flags=re.UNICODE).strip("_")[:40] or "toutes"
+    horodatage = f"{datetime.now():%Y-%m-%d_%H%M}"
+    mots_ascii = re.sub(r"[^A-Za-z0-9_]", "", mots).strip("_") or "recherche"
+    return (f'attachment; filename="annonces_{mots_ascii}_{horodatage}.{extension}"; '
+            f"filename*=UTF-8''{quote(f'annonces_{mots}_{horodatage}.{extension}')}")
+
+
+NOMS_CATEGORIES = {"AO": "Appels d'offres", "PV": "Procès-verbaux", "RD": "Résultats définitifs",
+                   "DR": "Décisions de résiliation", "RA": "Rapports d'achèvement"}
+
+
+def pour_excel(a: dict) -> dict:
+    """Document de l'index -> annonce au format attendu par ajouter_feuille (export du service 1)."""
+    annonce = dict(a)
+    if a.get("premiere_vue"):
+        vue = datetime.fromisoformat(a["premiere_vue"])
+        annonce["premiere_vue"] = vue if vue.tzinfo else vue.replace(tzinfo=timezone.utc)
+    return annonce
+
+
+@routeur.get("/api/recherche.xlsx")
+def api_recherche_xlsx(q: str = "", type: Optional[List[str]] = Query(None), reference: str = "",
+                       lieu: str = "", acheteur: str = "", procedure: str = "",
+                       estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
+                       limite_apres: str = "", limite_avant: str = "", depuis: str = "",
+                       ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence"):
+    """TOUS les resultats en Excel, exactement au format des exports du service 1
+    (nouveautes_AO_....xlsx) : une feuille par categorie, memes colonnes, meme mise en forme."""
+    requete = requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
+                         limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri)
+    par_categorie = {}
+    try:
+        for a in toutes_les_annonces(requete):
+            par_categorie.setdefault(a.get("type") or "?", []).append(pour_excel(a))
+    except HTTPException:
+        raise
+    except Exception as e:
+        return JSONResponse({"erreur": f"L'export a echoue : {e!r}"[:300]}, status_code=503)
+
+    ordre = [t for t in NOMS_CATEGORIES if t in par_categorie] + \
+            [t for t in par_categorie if t not in NOMS_CATEGORIES]
+    classeur = Workbook()
+    classeur.remove(classeur.active)  # feuille vide creee par defaut
+    if not ordre:  # aucune annonce : une feuille vide avec les en-tetes
+        ordre, par_categorie = [(type or ["AO"])[0].upper()], {(type or ["AO"])[0].upper(): []}
+    for t in ordre:
+        ajouter_feuille(classeur, t, par_categorie[t])  # la fonction de l'export du matin
+    for feuille in classeur.worksheets:  # impression : paysage, toute la largeur sur une page
+        feuille.page_setup.orientation = "landscape"
+        feuille.page_setup.paperSize = feuille.PAPERSIZE_A4
+        feuille.page_setup.fitToWidth, feuille.page_setup.fitToHeight = 1, 0
+        feuille.sheet_properties.pageSetUpPr.fitToPage = True
+        feuille.print_title_rows = "1:1"
+    tampon = io.BytesIO()
+    classeur.save(tampon)
+    return Response(tampon.getvalue(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": disposition(q, "xlsx")})
 
 
 @routeur.get("/fichier/{identifiant}")
