@@ -158,7 +158,7 @@
 
   <div class="entete">
     <p class="compte" id="compte" aria-live="polite"></p>
-    <a class="csv" id="csv" href="#" download hidden>Télécharger en CSV <small id="csv-nombre"></small></a>
+    <a class="csv" id="csv" href="#" download hidden>Télécharger en Excel <small id="csv-nombre"></small></a>
   </div>
   <ol class="resultats" id="resultats"></ol>
   <button type="button" class="encore" id="encore" hidden>Afficher les suivants</button>
@@ -254,7 +254,7 @@ async function chercher(suite = false) {
       ? `Les dernières annonces détectées, sur <b>${d.total.toLocaleString("fr-FR")}</b> au total`
       : `<b>${d.total.toLocaleString("fr-FR")}</b> marché${d.total > 1 ? "s" : ""} trouvé${d.total > 1 ? "s" : ""} en ${d.ms} ms`;
     const avecDebut = new URLSearchParams(p); avecDebut.delete("debut");
-    $("csv").href = "/api/recherche.csv?" + avecDebut;
+    $("csv").href = "/api/recherche.xlsx?" + avecDebut;
     $("csv").hidden = d.total === 0;
     $("csv-nombre").textContent = `${d.total.toLocaleString("fr-FR")} annonce${d.total > 1 ? "s" : ""}`;
     const lignes = d.resultats.map(fiche).join("");
