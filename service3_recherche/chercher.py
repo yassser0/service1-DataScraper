@@ -8,6 +8,7 @@ Exemples :
     python -m service3_recherche.chercher "eau potable" --lieu Tata --ouvertes
     python -m service3_recherche.chercher --procedure "ouvert" --estimation-min 1000000 --limite-avant 2026-12-31
     python -m service3_recherche.chercher --reference "45/2026"
+    python -m service3_recherche.chercher "بناء مدرسة"                 (en arabe)
 
 La recherche ignore les accents, les majuscules, les pluriels et les mots comme
 "de", "la", "les" ; elle tolere une faute de frappe par mot.
@@ -21,7 +22,9 @@ from service3_recherche.connexion import INDEX, connecter
 
 logging.getLogger("opensearch").setLevel(logging.WARNING)  # pas une ligne par requete
 
-CHAMPS = ["objet^3", "reference^2", "acheteur^2", "lieu_execution", "detail", "noms_documents"]
+CHAMPS = ["objet^3", "reference^2", "acheteur^2", "lieu_execution", "detail", "noms_documents",
+          # les memes textes analyses en arabe (une annonce peut etre redigee en arabe)
+          "objet.arabe^3", "acheteur.arabe^2", "lieu_execution.arabe", "detail.arabe"]
 
 
 def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
@@ -96,7 +99,8 @@ def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
         "sort": tri,
         "track_total_hits": True,
         "highlight": {"pre_tags": ["«"], "post_tags": ["»"],
-                      "fields": {"objet": {"number_of_fragments": 0}}},
+                      "fields": {"objet": {"number_of_fragments": 0},
+                                 "objet.arabe": {"number_of_fragments": 0}}},
         "aggs": {"par_type": {"terms": {"field": "type", "size": 10}}},
     }
 
@@ -118,7 +122,8 @@ def afficher(reponse: dict):
           + f"  ({reponse['took']} ms)\n")
     for i, h in enumerate(reponse["hits"]["hits"], 1):
         a = h["_source"]
-        objet = h.get("highlight", {}).get("objet", [a.get("objet") or ""])[0]
+        surligne = h.get("highlight", {})
+        objet = (surligne.get("objet") or surligne.get("objet.arabe") or [a.get("objet") or ""])[0]
         print(f"{i:>2}. [{a['type']}] {a.get('reference') or '-'}   detectee le {date_courte(a.get('premiere_vue'))}")
         print(f"    {objet[:300]}")
         print(f"    Acheteur : {a.get('acheteur') or '-'}")

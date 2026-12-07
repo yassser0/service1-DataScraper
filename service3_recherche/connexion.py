@@ -13,6 +13,8 @@ import commun.mongo  # noqa: F401  (charge le .env)
 INDEX = "annonces"
 URL = os.getenv("OPENSEARCH_URL", "http://localhost:9200")
 
+ARABE = {"arabe": {"type": "text", "analyzer": "arabe"}}
+
 # Analyseur "francais" : l'appel -> appel, lycees -> lycee, Lycée -> lycee, "de/la/les" ignores.
 # asciifolding enleve les accents : "lycee" (tape sans accent) trouve "Lycée".
 REGLAGES = {
@@ -25,6 +27,10 @@ REGLAGES = {
                                             "jusqu", "quoiqu", "lorsqu", "puisqu"]},
                 "fr_mots_vides": {"type": "stop", "stopwords": "_french_"},
                 "fr_racine": {"type": "stemmer", "language": "light_french"},
+                # Arabe : أ/إ/آ -> ا, ة -> ه, ى -> ي, sans voyelles (harakat) ; "المدارس" -> "مدارس"
+                "ar_mots_vides": {"type": "stop", "stopwords": "_arabic_"},
+                "ar_normalisation": {"type": "arabic_normalization"},
+                "ar_racine": {"type": "stemmer", "language": "arabic"},
             },
             "analyzer": {
                 "francais": {"type": "custom", "tokenizer": "standard",
@@ -32,6 +38,9 @@ REGLAGES = {
                                         "asciifolding", "fr_racine"]},
                 "sans_accent": {"type": "custom", "tokenizer": "standard",
                                 "filter": ["lowercase", "asciifolding"]},
+                "arabe": {"type": "custom", "tokenizer": "standard",
+                          "filter": ["lowercase", "decimal_digit", "ar_mots_vides",
+                                     "ar_normalisation", "ar_racine"]},
             },
             "normalizer": {
                 "minuscule": {"type": "custom", "filter": ["lowercase", "asciifolding"]},
@@ -45,12 +54,13 @@ REGLAGES = {
             "type": {"type": "keyword"},
             "reference": {"type": "text", "analyzer": "sans_accent",
                           "fields": {"exacte": {"type": "keyword", "normalizer": "minuscule"}}},
-            "objet": {"type": "text", "analyzer": "francais"},
-            "detail": {"type": "text", "analyzer": "francais"},
+            # Chaque texte est analyse 2 fois : en francais, et en arabe (sous-champ ".arabe")
+            "objet": {"type": "text", "analyzer": "francais", "fields": ARABE},
+            "detail": {"type": "text", "analyzer": "francais", "fields": ARABE},
             "acheteur": {"type": "text", "analyzer": "francais",
-                         "fields": {"liste": {"type": "keyword"}}},
+                         "fields": {"liste": {"type": "keyword"}, **ARABE}},
             "lieu_execution": {"type": "text", "analyzer": "francais",
-                               "fields": {"liste": {"type": "keyword"}}},
+                               "fields": {"liste": {"type": "keyword"}, **ARABE}},
             "procedure": {"type": "text", "analyzer": "sans_accent",
                           "fields": {"liste": {"type": "keyword"}}},
             "procedure_code": {"type": "keyword"},
