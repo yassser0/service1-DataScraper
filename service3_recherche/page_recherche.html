@@ -57,7 +57,13 @@
     cursor:pointer; padding:0; }
 
   /* Ligne de resultat */
-  .compte { margin:28px 0 6px; font-size:15px; color:var(--gris); min-height:1.5em; }
+  .entete { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:baseline; justify-content:space-between;
+            margin:28px 0 6px; }
+  .compte { margin:0; font-size:15px; color:var(--gris); min-height:1.5em; }
+  a.csv { font-size:15px; font-weight:600; padding:5px 12px; border:1px solid var(--acier); border-radius:4px;
+          background:var(--plan); text-decoration:none; }
+  a.csv:hover { background:var(--acier-pale); }
+  a.csv small { font-weight:400; color:var(--gris); }
   .compte b { color:var(--encre); font-size:18px; }
   ol.resultats { list-style:none; margin:0; padding:0; border-top:2px solid var(--encre); }
   .fiche { display:grid; grid-template-columns:92px 1fr; gap:0 20px; padding:18px 0; border-bottom:1px solid var(--filet); }
@@ -150,7 +156,10 @@
     </details>
   </div>
 
-  <p class="compte" id="compte" aria-live="polite"></p>
+  <div class="entete">
+    <p class="compte" id="compte" aria-live="polite"></p>
+    <a class="csv" id="csv" href="#" download hidden>Télécharger en CSV <small id="csv-nombre"></small></a>
+  </div>
   <ol class="resultats" id="resultats"></ol>
   <button type="button" class="encore" id="encore" hidden>Afficher les suivants</button>
 </div>
@@ -244,6 +253,10 @@ async function chercher(suite = false) {
     $("compte").innerHTML = sansCritere
       ? `Les dernières annonces détectées, sur <b>${d.total.toLocaleString("fr-FR")}</b> au total`
       : `<b>${d.total.toLocaleString("fr-FR")}</b> marché${d.total > 1 ? "s" : ""} trouvé${d.total > 1 ? "s" : ""} en ${d.ms} ms`;
+    const avecDebut = new URLSearchParams(p); avecDebut.delete("debut");
+    $("csv").href = "/api/recherche.csv?" + avecDebut;
+    $("csv").hidden = d.total === 0;
+    $("csv-nombre").textContent = `${d.total.toLocaleString("fr-FR")} annonce${d.total > 1 ? "s" : ""}`;
     const lignes = d.resultats.map(fiche).join("");
     if (suite) $("resultats").insertAdjacentHTML("beforeend", lignes);
     else $("resultats").innerHTML = lignes || `<li class="vide">Aucun marché ne correspond.
@@ -251,7 +264,7 @@ async function chercher(suite = false) {
     $("encore").hidden = debut + d.resultats.length >= d.total;
   } catch (e) {
     if (numero !== demande) return;
-    $("compte").textContent = "";
+    $("compte").textContent = ""; $("csv").hidden = true;
     $("resultats").innerHTML = `<li class="erreur">La recherche ne répond pas : ${esc(e.message)}.
       Sur le PC serveur, vérifier que Docker Desktop est ouvert et que la tâche « Service 3 recherche » tourne.</li>`;
     $("encore").hidden = true;
