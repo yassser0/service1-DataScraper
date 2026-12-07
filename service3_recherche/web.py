@@ -26,7 +26,7 @@ from openpyxl import Workbook
 from commun.mongo import connecter as connecter_mongo
 from service1_collecte.export_excel import ajouter_feuille
 from service2_documents.stockage import RACINE, chemin_de
-from service3_recherche.chercher import construire_requete
+from service3_recherche.chercher import avec_syntaxe, construire_requete
 from service3_recherche.connexion import INDEX, connecter
 
 routeur = APIRouter()
@@ -69,14 +69,28 @@ def fichiers_de(cles: list) -> dict:
 
 
 def requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-               limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, debut=0, taille=PAR_PAGE):
-    """Les parametres de la page -> la requete OpenSearch (la meme pour l'ecran et le CSV)."""
+               limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, debut=0, taille=PAR_PAGE,
+               objet=False, tolerance=False):
+    """Les parametres de la page -> la requete OpenSearch (la meme pour l'ecran et les exports)."""
     return construire_requete(
         q, type, depuis or None, None, acheteur or None, avec_dce, taille, reference or None,
         lieu or None, procedure or None, estimation_min, estimation_max, limite_apres or None,
         limite_avant or None, ouvertes, debut=max(0, debut),
         tri=tri if tri in ("pertinence", "recent", "limite") else "pertinence",
-        balises=(DEBUT_SURLIGNE, FIN_SURLIGNE), comptes_toutes_categories=True)
+        balises=(DEBUT_SURLIGNE, FIN_SURLIGNE), comptes_toutes_categories=True,
+        objet_seulement=objet, tolerance=tolerance)
+
+
+def recherche_precise(q, *args, **kwargs):
+    """Exact d'abord (tous les mots, sans faute) ; si rien n'est trouve, on tolere une faute
+    de frappe par mot. Retourne (requete a utiliser, approchant)."""
+    requete = requete_de(q, *args, **kwargs)
+    if not q.strip() or avec_syntaxe(q):
+        return requete, False
+    compte = client().search(index=INDEX, body=dict(requete, size=0))["hits"]["total"]["value"]
+    if compte:
+        return requete, False
+    return requete_de(q, *args, **kwargs, tolerance=True), True
 
 
 @routeur.get("/api/recherche")
@@ -85,10 +99,11 @@ def api_recherche(q: str = "", type: Optional[List[str]] = Query(None), referenc
                   estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
                   limite_apres: str = "", limite_avant: str = "", depuis: str = "",
                   ouvertes: bool = False, avec_dce: bool = False,
-                  tri: str = "pertinence", debut: int = 0):
-    requete = requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-                         limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, debut)
+                  tri: str = "pertinence", debut: int = 0, objet: bool = False):
     try:
+        requete, approchant = recherche_precise(q, type, reference, lieu, acheteur, procedure, estimation_min,
+                                                estimation_max, limite_apres, limite_avant, depuis, ouvertes,
+                                                avec_dce, tri, debut, objet=objet)
         reponse = client().search(index=INDEX, body=requete)
     except HTTPException:
         raise
@@ -112,7 +127,7 @@ def api_recherche(q: str = "", type: Optional[List[str]] = Query(None), referenc
     return {
         "total": reponse["hits"]["total"]["value"], "ms": reponse["took"],
         "par_type": {b["key"]: b["doc_count"] for b in reponse["aggregations"]["par_type"]["buckets"]},
-        "debut": debut, "par_page": PAR_PAGE, "resultats": resultats,
+        "debut": debut, "par_page": PAR_PAGE, "resultats": resultats, "approchant": approchant,
     }
 
 
@@ -155,10 +170,11 @@ def api_recherche_csv(q: str = "", type: Optional[List[str]] = Query(None), refe
                       lieu: str = "", acheteur: str = "", procedure: str = "",
                       estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
                       limite_apres: str = "", limite_avant: str = "", depuis: str = "",
-                      ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence"):
+                      ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence",
+                      objet: bool = False):
     """TOUS les resultats de la recherche (pas seulement les 20 affiches), en CSV pour Excel."""
-    requete = requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-                         limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri)
+    requete, _ = recherche_precise(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
+                                   limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, objet=objet)
     sortie = io.StringIO()
     ecrivain = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     ecrivain.writerow(COLONNES_CSV)
@@ -206,11 +222,12 @@ def api_recherche_xlsx(q: str = "", type: Optional[List[str]] = Query(None), ref
                        lieu: str = "", acheteur: str = "", procedure: str = "",
                        estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
                        limite_apres: str = "", limite_avant: str = "", depuis: str = "",
-                       ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence"):
+                       ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence",
+                       objet: bool = False):
     """TOUS les resultats en Excel, exactement au format des exports du service 1
     (nouveautes_AO_....xlsx) : une feuille par categorie, memes colonnes, meme mise en forme."""
-    requete = requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-                         limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri)
+    requete, _ = recherche_precise(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
+                                   limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, objet=objet)
     par_categorie = {}
     try:
         for a in toutes_les_annonces(requete):

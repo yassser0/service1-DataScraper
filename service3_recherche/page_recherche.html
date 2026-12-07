@@ -32,6 +32,8 @@
     background:var(--encre); color:#fff; border-radius:0 6px 6px 0; cursor:pointer; }
   form.cherche button:hover { background:var(--acier); border-color:var(--acier); }
   .aide { margin:6px 0 0; color:var(--gris); font-size:14px; }
+  .aide .syntaxe { display:block; }
+  .approchant { margin:0 0 10px; padding:8px 12px; border-left:3px solid var(--ambre); background:#F8EFDB; font-size:15px; }
 
   /* Filtres rapides */
   .filtres { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; margin:18px 0 0; }
@@ -126,12 +128,14 @@
            aria-label="Mots à chercher">
     <button type="submit">Chercher</button>
   </form>
-  <p class="aide">Les accents, les majuscules et une faute de frappe par mot ne gênent pas. Touche « / » pour revenir ici.</p>
+  <p class="aide">Tous les mots doivent être présents. Les accents et les majuscules ne gênent pas.
+    <span class="syntaxe">Entre guillemets, <b>"route provinciale"</b> cherche l'expression exacte ; <b>-entretien</b> exclut un mot.</span></p>
 
   <div class="filtres">
     <div class="categories" id="categories" role="group" aria-label="Catégories"></div>
     <label class="bascule"><input type="checkbox" id="ouvertes"> Encore ouverts</label>
     <label class="bascule"><input type="checkbox" id="avec_dce"> Avec DCE</label>
+    <label class="bascule"><input type="checkbox" id="objet"> Seulement dans l'objet</label>
     <label class="bascule">Trier
       <select id="tri">
         <option value="pertinence">par pertinence</option>
@@ -160,6 +164,8 @@
     <p class="compte" id="compte" aria-live="polite"></p>
     <a class="csv" id="csv" href="#" download hidden>Télécharger en Excel <small id="csv-nombre"></small></a>
   </div>
+  <p class="approchant" id="approchant" hidden>Aucun marché ne contient exactement ces mots.
+    Voici les résultats approchants, en tolérant une faute de frappe par mot.</p>
   <ol class="resultats" id="resultats"></ol>
   <button type="button" class="encore" id="encore" hidden>Afficher les suivants</button>
 </div>
@@ -178,6 +184,7 @@ function parametres() {
   types.forEach(t => p.append("type", t));
   if ($("ouvertes").checked) p.set("ouvertes", "true");
   if ($("avec_dce").checked) p.set("avec_dce", "true");
+  if ($("objet").checked) p.set("objet", "true");
   if ($("tri").value !== "pertinence") p.set("tri", $("tri").value);
   CHAMPS.forEach(c => { if ($(c).value.trim()) p.set(c, $(c).value.trim()); });
   return p;
@@ -189,6 +196,7 @@ function lireAdresse() {
   types = new Set(p.getAll("type"));
   $("ouvertes").checked = p.get("ouvertes") === "true";
   $("avec_dce").checked = p.get("avec_dce") === "true";
+  $("objet").checked = p.get("objet") === "true";
   $("tri").value = p.get("tri") || "pertinence";
   let filtres = false;
   CHAMPS.forEach(c => { $(c).value = p.get(c) || ""; filtres = filtres || !!p.get(c); });
@@ -257,14 +265,15 @@ async function chercher(suite = false) {
     $("csv").href = "/api/recherche.xlsx?" + avecDebut;
     $("csv").hidden = d.total === 0;
     $("csv-nombre").textContent = `${d.total.toLocaleString("fr-FR")} annonce${d.total > 1 ? "s" : ""}`;
+    $("approchant").hidden = !d.approchant;
     const lignes = d.resultats.map(fiche).join("");
     if (suite) $("resultats").insertAdjacentHTML("beforeend", lignes);
     else $("resultats").innerHTML = lignes || `<li class="vide">Aucun marché ne correspond.
-        Retirez un filtre, ou essayez un mot plus court (« route » plutôt que « routes provinciales »).</li>`;
+        Retirez un filtre ou un mot, ou décochez « Seulement dans l'objet ».</li>`;
     $("encore").hidden = debut + d.resultats.length >= d.total;
   } catch (e) {
     if (numero !== demande) return;
-    $("compte").textContent = ""; $("csv").hidden = true;
+    $("compte").textContent = ""; $("csv").hidden = true; $("approchant").hidden = true;
     $("resultats").innerHTML = `<li class="erreur">La recherche ne répond pas : ${esc(e.message)}.
       Sur le PC serveur, vérifier que Docker Desktop est ouvert et que la tâche « Service 3 recherche » tourne.</li>`;
     $("encore").hidden = true;
@@ -276,7 +285,7 @@ const plusTard = () => { clearTimeout(minuteur); minuteur = setTimeout(() => che
 $("formulaire").addEventListener("submit", e => { e.preventDefault(); chercher(); });
 $("q").addEventListener("input", plusTard);
 $("categories").addEventListener("change", e => { e.target.checked ? types.add(e.target.value) : types.delete(e.target.value); chercher(); });
-["ouvertes", "avec_dce", "tri"].forEach(id => $(id).addEventListener("change", () => chercher()));
+["ouvertes", "avec_dce", "objet", "tri"].forEach(id => $(id).addEventListener("change", () => chercher()));
 CHAMPS.forEach(c => $(c).addEventListener("input", plusTard));
 $("effacer").addEventListener("click", () => { CHAMPS.forEach(c => $(c).value = ""); chercher(); });
 $("encore").addEventListener("click", () => chercher(true));
