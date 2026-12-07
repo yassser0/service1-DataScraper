@@ -23,7 +23,7 @@ from service1_collecte.collecte import collecter
 from commun.controle import classer
 from service1_collecte.etape2_recherche import TYPES
 from commun.etape8_mongo import connecter, enregistrer
-from commun.notification import envoyer
+from commun.notification import envoyer, envoyer_excels
 from service1_collecte.etape9_export_excel import ajouter_feuille
 from service1_collecte.export_jour import exporter_jour
 
@@ -140,7 +140,16 @@ def produire_export_jour(db, jour: date, workers: int):
     detail = ", ".join(f"{t} {n}" for t, n, *_ in bilan)
     envoyer(f"📊 Service 1 : export du {jour:%d/%m/%Y} termine ({detail}). "
             f"Fichiers annonces_<CAT>_du_{jour:%Y-%m-%d}.xlsx prets.")
+    envoi_excels(jour)
     verification_automatique(db, jour)
+
+
+def envoi_excels(jour: date):
+    """Envoie les 5 fichiers Excel du jour sur Telegram. Ne fait jamais planter le service."""
+    try:
+        log.info(envoyer_excels(jour))
+    except Exception as e:
+        log.warning(f"Envoi des Excel du {jour:%d/%m/%Y} sur Telegram impossible : {e!r}")
 
 
 def verification_automatique(db, jour: date):
