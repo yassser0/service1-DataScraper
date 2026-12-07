@@ -100,7 +100,12 @@ def inspecter_dce(session, annonce: dict, url: str):
 
 
 def traiter_annonce(session, db, annonce: dict, ajouter_en_base: bool, avec_dce: bool,
-                    inspecter: bool = False) -> int:
+                    inspecter: bool = False, mise_a_jour: bool = False) -> int:
+    """Cherche les fichiers de l'annonce et les ajoute dans la file.
+    mise_a_jour=True : l'annonce a ete modifiee (rectificatif) apres une premiere recherche.
+    Les nouveaux liens sont ajoutes normalement ; le DCE, qui garde la meme adresse,
+    est retelecharge une fois par modification (s'il n'a pas change, il est reconnu
+    comme doublon et n'est pas stocke deux fois)."""
     html = requete(session, "GET", annonce["lien"]).text
     controler(html, f"detail_{annonce['type']}")  # leve Bloque si le portail bloque
     fichiers, boutons = trouver_fichiers(html, annonce["lien"])
@@ -120,6 +125,12 @@ def traiter_annonce(session, db, annonce: dict, ajouter_en_base: bool, avec_dce:
             mode, nom = "dce", "dossier_consultation.zip"
             if annonce.get("ref_consultation") and annonce.get("org_acronyme"):
                 url = url_dce(annonce["ref_consultation"], annonce["org_acronyme"])
+            if mise_a_jour and db.documents.find_one({"annonce_cle": annonce["cle"], "mode": "dce"}, {"_id": 1}):
+                # Meme adresse que le premier DCE : on la distingue par un repere "#maj-..."
+                # (la partie apres # n'est jamais envoyee au portail)
+                quand = annonce.get("modifiee_le") or datetime.now(timezone.utc)
+                url = f"{url}#maj-{quand:%Y%m%d%H%M}"
+                nom = "dossier_consultation_maj.zip"
         if ajouter_en_base:
             nouveau = ajouter(db, annonce, url, nom, mode)
             nouveaux += nouveau

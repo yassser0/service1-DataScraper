@@ -51,6 +51,19 @@ def chercher_fichiers(session, db, depuis: datetime, limite: int, avec_dce: bool
     # ils restent "non traites" et seront pris le jour ou --avec-dce sera active
     categories = CATEGORIES if avec_dce else [c for c in CATEGORIES if c != "AO"]
     for t in categories:
+        # Annonces modifiees (rectificatif) APRES la recherche de leurs fichiers : on relit leur page
+        modifiees = list(db.annonces.find(
+            {"type": t, "modifiee_le": {"$gte": depuis}, "documents_cherches_le": {"$exists": True},
+             "$expr": {"$gt": ["$modifiee_le", "$documents_cherches_le"]}},
+            sort=[("modifiee_le", -1)], limit=limite))
+        for annonce in modifiees:
+            try:
+                ajoutes += traiter_annonce(session, db, annonce, True, avec_dce, mise_a_jour=True)
+                logging.info("%s %s : annonce modifiee, fichiers recherches a nouveau", t, annonce["reference"])
+            except PageInattendue as erreur:
+                logging.warning("%s %s : page inattendue (%s)", t, annonce["reference"], erreur)
+            annonces_vues += 1
+            time.sleep(PAUSE_PAGE)
         annonces = list(db.annonces.find(
             {"type": t, "premiere_vue": {"$gte": depuis}, "documents_cherches_le": {"$exists": False}},
             # Les plus RECENTES d'abord : une nouvelle annonce n'attend jamais derriere un retard

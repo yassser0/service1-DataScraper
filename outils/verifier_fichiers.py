@@ -88,7 +88,7 @@ def main():
         "sans_fichier": "aucun fichier trouve sur la page : verifier sur le portail si c'est normal",
         "abandon": "un fichier abandonne apres 5 echecs : a relancer (--reessayer-echecs)",
         "absent": "telecharge d'apres la base mais absent du disque : --refaire-absents --avec-dce",
-        "modifiee": "modifiee par l'acheteur APRES la recherche : nouveaux fichiers possibles, non repris",
+        "modifiee": "modifiee par l'acheteur APRES la recherche : le service 2 la relit (normal si recent)",
     }
     print()
     graves = 0
