@@ -17,6 +17,7 @@ from opensearchpy import helpers
 
 from commun.mongo import connecter as connecter_mongo
 from commun.verrou import verrou_unique
+from service3_recherche import etat
 from service3_recherche.connexion import INDEX, connecter, creer_index
 
 CHAMPS = ("cle", "type", "reference", "objet", "detail", "acheteur", "lieu_execution",
@@ -123,8 +124,10 @@ def main():
 
     debut = time.monotonic()
     n = indexer(db, client)
+    total = client.count(index=INDEX)["count"]
     logging.info("%d annonce(s) indexee(s) en %.1f s. Total dans l'index : %d", n,
-                 time.monotonic() - debut, client.count(index=INDEX)["count"])
+                 time.monotonic() - debut, total)
+    etat.ecrire(total, n)  # pour la supervision
     if not args.continu:
         return
 
@@ -141,8 +144,10 @@ def main():
             if n:
                 logging.info("%d annonce(s) mise(s) a jour dans l'index", n)
             dernier = maintenant
+            etat.ecrire(client.count(index=INDEX)["count"], n)  # "je suis vivant" pour la supervision
         except Exception as erreur:  # OpenSearch ou MongoDB indisponible un instant
             logging.error("Indexation en echec : %r (nouvel essai au prochain passage)", erreur)
+            etat.ecrire(None, 0, repr(erreur)[:300])
 
 
 if __name__ == "__main__":

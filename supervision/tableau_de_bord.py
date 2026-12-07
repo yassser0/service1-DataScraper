@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
 from commun.mongo import connecter
+from service3_recherche import etat as etat_s3
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 JOURNAL = Path("outputs") / "journal_temps_reel.log"
@@ -110,6 +111,7 @@ def etat():
         "recentes": recentes,
         "export_hier": {"jour": hier, "fichiers": exports, "reussi": export_ok},
         "documents": etat_documents(db, minuit),
+        "recherche": etat_recherche(db),
         "problemes": problemes_recents(),
         "lanceur": dernieres_lignes(LANCEUR, 6),
         "mise_a_jour": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
@@ -119,6 +121,25 @@ def etat():
 
 def utc(d):
     return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
+
+
+def etat_recherche(db) -> dict:
+    """Partie service 3 : moteur de recherche (OpenSearch)."""
+    s3 = etat_s3.bilan(db)
+    if not s3["installe"]:
+        return {"installe": False}
+    if not s3["opensearch_ok"]:
+        statut, detail = "arrete", s3["erreur_opensearch"]
+    elif not s3["en_marche"]:
+        statut, detail = "arrete", "L'indexation ne passe plus : relancer la tâche « Service 3 recherche »."
+    else:
+        statut, detail = "en_marche", "Les nouvelles annonces deviennent cherchables en 2 minutes."
+    return {
+        "installe": True, "statut": statut, "detail": detail,
+        "index": s3["index"], "base": s3["base"], "retard": s3["retard"],
+        "dernier_passage": locale(s3["dernier_passage"]),
+        "erreur": s3["erreur_indexation"],
+    }
 
 
 def etat_documents(db, minuit) -> dict:
@@ -223,7 +244,7 @@ PAGE = """<!DOCTYPE html>
 
   /* La chaine de traitement : la piece maitresse */
   .chaine { list-style:none; margin:32px 0 40px; padding:0; display:grid;
-            grid-template-columns:repeat(5, 1fr); position:relative; }
+            grid-template-columns:repeat(var(--postes, 5), 1fr); position:relative; }
   .poste { position:relative; padding:0 12px 0 0; }
   .poste::before { content:""; position:absolute; top:13px; left:28px; right:0; height:4px;
                    background:var(--lien, var(--trait)); }
@@ -355,15 +376,20 @@ const journal = lignes => lignes.length
 
 function phrase(d) {
   const s2 = d.documents && d.documents.installe ? d.documents : null;
-  const arretes = [d.statut === "arrete" && "la collecte (service 1)", s2 && s2.statut === "arrete" && "les documents (service 2)"].filter(Boolean);
-  if (arretes.length) return ["rouge", arretes.length === 2 ? "Les deux services sont arrêtés." :
-      `Arrêt anormal : ${arretes[0]}.`, "Vérifier la fenêtre du service sur le PC serveur, puis outputs\\\\journal_*.log."];
+  const s3 = d.recherche && d.recherche.installe ? d.recherche : null;
+  const arretes = [d.statut === "arrete" && "la collecte (service 1)", s2 && s2.statut === "arrete" && "les documents (service 2)",
+                   s3 && s3.statut === "arrete" && "la recherche (service 3)"].filter(Boolean);
+  if (arretes.length) return ["rouge", arretes.length > 1 ? `Arrêt anormal : ${arretes.join(", ")}.` :
+      `Arrêt anormal : ${arretes[0]}.`, s3 && s3.statut === "arrete" && arretes.length === 1 ? s3.detail :
+      "Vérifier la fenêtre du service sur le PC serveur, puis outputs\\\\journal_*.log."];
   if (d.statut === "nuit") return ["", "Arrêt de nuit.", "Les services reprennent seuls à 7 h 30 (collecte) et 7 h 35 (documents)."];
   if (s2 && s2.file.abandon) return ["ambre", `Tout tourne, mais ${s2.file.abandon} fichier(s) sont abandonnés.`,
       "Les relancer : python -m service2_documents.file_documents --reessayer-echecs"];
   if (!d.export_hier.reussi && new Date().getHours() >= 9) return ["ambre", `Tout tourne, mais l'export du ${d.export_hier.jour} n'a pas réussi.`,
       "Relancer : python -m service1_collecte.export_jour"];
-  return ["", s2 ? "Les deux services tournent." : "La collecte tourne.",
+  if (s3 && s3.retard > 20) return ["ambre", `Tout tourne, mais ${s3.retard} annonces ne sont pas encore cherchables.`,
+      "Réindexer : python -m service3_recherche.indexer"];
+  return ["", s3 ? "Les trois services tournent." : s2 ? "Les deux services tournent." : "La collecte tourne.",
       `Dernière collecte à ${heure(d.derniere_collecte)}` + (s2 && s2.derniers[0] ? `, dernier fichier rangé à ${heure(s2.derniers[0].heure)}.` : ".")];
 }
 
@@ -387,6 +413,12 @@ function chaine(d) {
       mesure: s2.jour.fichiers, unite:"fichiers", note:`aujourd'hui, ${s2.jour.mo.toLocaleString("fr-FR")} Mo` } :
       { nom:"Disque", role:"dossier documents", etat:"inconnu", mesure:"—", unite:"", note:"" },
   ];
+  const s3 = d.recherche && d.recherche.installe ? d.recherche : null;
+  if (s3) postes.push({ nom:"Recherche", role:"OpenSearch, mise à jour toutes les 2 min", etat:s3.statut,
+      mesure: s3.index === null ? "—" : s3.index.toLocaleString("fr-FR"), unite:"annonces",
+      note: s3.retard > 20 ? `${s3.retard} pas encore cherchables` : `cherchables, passage à ${heure(s3.dernier_passage).slice(0, 5)}`,
+      alerte: s3.retard > 20 || !!s3.erreur });
+  $("chaine").style.setProperty("--postes", postes.length);
   $("chaine").innerHTML = postes.map((p, i) => {
     const suivant = postes[i + 1];
     const pire = suivant && GRAVITE[suivant.etat] > GRAVITE[p.etat] ? suivant.etat : p.etat;

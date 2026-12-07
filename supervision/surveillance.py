@@ -6,6 +6,8 @@ Chaque passage verifie :
   2. erreurs graves recentes dans le journal (blocage, page inattendue, cycle en echec)
   3. export de la veille reussi apres 8 h 30 (marqueur outputs/exports_ok/export_<date>.ok)
   4. service 2 en marche (si son journal existe) et fichiers abandonnes
+  5. service 3 (recherche, s'il est installe) : indexation en marche, OpenSearch repond,
+     index a jour par rapport a MongoDB
 Une alerte n'est renvoyee qu'au bout de 2 h si le probleme continue ;
 un message "retabli" est envoye quand il disparait.
 
@@ -29,6 +31,7 @@ import requests
 
 from commun.mongo import connecter  # charge aussi le .env
 from commun.notification import envoyer
+from service3_recherche import etat as etat_s3
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
 JOURNAL_S1 = Path("outputs") / "journal_temps_reel.log"
@@ -101,6 +104,22 @@ def verifier(db) -> dict:
         abandons = db.documents.count_documents({"statut": "abandon"})
         if abandons:
             problemes["s2_abandons"] = f"SERVICE 2 : {abandons} fichier(s) abandonne(s) apres 5 essais."
+
+    # 5. Service 3 - moteur de recherche (seulement s'il est installe ; il tourne jour et nuit)
+    s3 = etat_s3.bilan(db)
+    if s3["installe"]:
+        if not s3["opensearch_ok"]:
+            problemes["s3_opensearch"] = f"RECHERCHE : {s3['erreur_opensearch']}"
+        elif not s3["en_marche"]:
+            depuis = s3["dernier_passage"].astimezone().strftime("%d/%m %H:%M") if s3["dernier_passage"] else "jamais"
+            problemes["s3_arrete"] = (f"SERVICE 3 (recherche) ARRETE : aucune indexation depuis {depuis}. "
+                                      f"Relancer : schtasks /Run /TN \"Service 3 recherche\"")
+        elif s3["erreur_indexation"]:
+            problemes["s3_erreur"] = f"SERVICE 3 : indexation en echec :\n{s3['erreur_indexation'][:300]}"
+        elif s3["retard"] is not None and s3["retard"] > etat_s3.RETARD_MAX:
+            problemes["s3_retard"] = (f"SERVICE 3 : {s3['retard']} annonce(s) de MongoDB absentes de la recherche "
+                                      f"({s3['index']} dans l'index, {s3['base']} en base). "
+                                      f"Reindexer : python -m service3_recherche.indexer")
     return problemes
 
 

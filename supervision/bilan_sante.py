@@ -13,9 +13,10 @@ from pathlib import Path
 
 from commun.mongo import connecter  # charge aussi le .env
 from commun.verrou import verrou_unique
+from service3_recherche import etat as etat_s3
 
 CATEGORIES = ["AO", "PV", "RD", "DR", "RA"]
-TACHES = ["Scraping marches publics", "Surveillance services"]
+TACHES = ["Scraping marches publics", "Service 2 documents", "Surveillance services", "Controle service 2"]
 resultats = []
 
 
@@ -83,20 +84,39 @@ def main():
              f"manque {', '.join(manquants)}" if manquants else "5 fichiers",
              "il est fait au demarrage du matin ; sinon : python -m service1_collecte.export_jour")
 
-    print("\n4) Taches planifiees")
-    for tache in TACHES:
+    s3 = etat_s3.bilan(db)
+    if s3["installe"]:
+        print("\n4) Service 3 (recherche)")
+        controle("OpenSearch repond", s3["opensearch_ok"], s3["erreur_opensearch"] or etat_s3.URL,
+                 "demarrer Docker Desktop, puis : docker compose -f service3_recherche/docker-compose.yml up -d")
+        verrou = verrou_unique("service3")
+        if verrou is not None:
+            verrou.close()
+        controle("Indexation continue en marche", verrou is None and s3["en_marche"],
+                 f"dernier passage il y a {s3['minutes']:.0f} min" if s3["minutes"] is not None else "jamais",
+                 'schtasks /Run /TN "Service 3 recherche"')
+        if s3["opensearch_ok"] and s3["base"] is not None:
+            controle("Index a jour (toutes les annonces sont cherchables)", s3["retard"] <= etat_s3.RETARD_MAX,
+                     f"{s3['index']} dans l'index / {s3['base']} en base",
+                     "python -m service3_recherche.indexer")
+        controle("Pas d'erreur d'indexation", not s3["erreur_indexation"],
+                 (s3["erreur_indexation"] or "")[:100], "voir outputs\\journal_service3.log")
+
+    print(f"\n{5 if s3['installe'] else 4}) Taches planifiees")
+    taches = TACHES + (["Service 3 recherche"] if s3["installe"] else [])
+    for tache in taches:
         sortie = subprocess.run(["schtasks", "/query", "/tn", tache], capture_output=True, text=True) \
             if os.name == "nt" else None
         controle(f"Tache « {tache} »", bool(sortie and sortie.returncode == 0), "",
                  "la creer avec schtasks /create (voir les instructions)")
 
-    print("\n5) Disque")
+    print(f"\n{6 if s3['installe'] else 5}) Disque")
     libre = shutil.disk_usage(".").free / 1024 ** 3
     controle("Espace libre suffisant (> 10 Go)", libre > 10, f"{libre:.0f} Go libres",
              "liberer de la place (les DCE prennent environ 0,8 Go par jour)")
 
     if args.telegram:
-        print("\n6) Telegram")
+        print(f"\n{7 if s3['installe'] else 6}) Telegram")
         from commun.notification import envoyer
         controle("Message de test envoye", envoyer("✅ Bilan de sante : test Telegram"), "",
                  "verifier TELEGRAM_TOKEN / TELEGRAM_CHAT_ID et le pare-feu")
