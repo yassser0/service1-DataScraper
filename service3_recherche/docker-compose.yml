@@ -1,0 +1,41 @@
+# Service 3 - moteur de recherche : OpenSearch + OpenSearch Dashboards, sur CE PC seulement.
+#
+# Demarrer :  docker compose -f service3_recherche/docker-compose.yml up -d
+# Arreter  :  docker compose -f service3_recherche/docker-compose.yml down
+#             (les donnees de l'index sont gardees dans le volume "opensearch-donnees")
+#
+# Securite : la securite d'OpenSearch est desactivee pour le developpement, MAIS les ports
+# ne sont ouverts que sur 127.0.0.1 : personne d'autre que ce PC ne peut s'y connecter
+# (ni le reseau, ni un tunnel). Ne jamais remplacer 127.0.0.1 par 0.0.0.0.
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.2.0
+    container_name: marches-opensearch
+    environment:
+      - discovery.type=single-node            # un seul noeud (pas de cluster)
+      - DISABLE_SECURITY_PLUGIN=true          # pas de mot de passe en local
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"   # 512 Mo suffisent pour quelques milliers d'annonces
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - opensearch-donnees:/usr/share/opensearch/data
+    ports:
+      - "127.0.0.1:9200:9200"
+    restart: unless-stopped
+
+  dashboards:
+    image: opensearchproject/opensearch-dashboards:3.2.0
+    container_name: marches-dashboards
+    environment:
+      - 'OPENSEARCH_HOSTS=["http://opensearch:9200"]'
+      - DISABLE_SECURITY_DASHBOARDS_PLUGIN=true
+    ports:
+      - "127.0.0.1:5601:5601"
+    depends_on: [opensearch]
+    restart: unless-stopped
+
+volumes:
+  opensearch-donnees:
