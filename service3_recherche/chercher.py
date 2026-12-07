@@ -30,10 +30,15 @@ CHAMPS = ["objet^3", "reference^2", "acheteur^2", "lieu_execution", "detail", "n
 def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
                        acheteur=None, avec_dce=False, taille=10, reference=None, lieu=None,
                        procedure=None, estimation_min=None, estimation_max=None,
-                       limite_apres=None, limite_avant=None, ouvertes=False) -> dict:
+                       limite_apres=None, limite_avant=None, ouvertes=False,
+                       debut=0, tri="pertinence", balises=("«", "»"),
+                       comptes_toutes_categories=False) -> dict:
     """La requete OpenSearch (separee de l'affichage pour pouvoir la tester et la reutiliser
-    plus tard dans l'application web). Chaque filtre correspond a une colonne de l'Excel."""
+    plus tard dans l'application web). Chaque filtre correspond a une colonne de l'Excel.
+    tri : "pertinence" (defaut), "recent" (detectees en dernier) ou "limite" (date limite
+    la plus proche d'abord). debut : pour afficher les resultats suivants."""
     filtres = []
+    filtre_types = {"terms": {"type": [t.upper() for t in types]}} if types else None
     # Reference : tous les morceaux tapes (ex. "45/2026" -> 45 et 2026) doivent y etre
     if reference:
         filtres.append({"match": {"reference": {"query": reference, "operator": "and"}}})
@@ -61,8 +66,8 @@ def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
         if limite_avant:
             bornes["lte"] = f"{limite_avant}||/d"
         filtres.append({"range": {"date_limite": bornes}})
-    if types:
-        filtres.append({"terms": {"type": [t.upper() for t in types]}})
+    if filtre_types and not comptes_toutes_categories:
+        filtres.append(filtre_types)
     if depuis or jusqu:
         periode = {}
         if depuis:
@@ -88,21 +93,28 @@ def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
             # 3) reference exacte tapee telle quelle (ex. 45/2026/ABC) : en premier
             {"term": {"reference.exacte": {"value": texte.strip().lower(), "boost": 20}}},
         ], "minimum_should_match": 1}}
-        tri = ["_score", {"premiere_vue": "desc"}]
+        ordre = ["_score", {"premiere_vue": "desc"}]
     else:
         recherche = {"match_all": {}}
-        tri = [{"premiere_vue": "desc"}]
+        ordre = [{"premiere_vue": "desc"}]
+    if tri == "recent":
+        ordre = [{"premiere_vue": "desc"}]
+    elif tri == "limite":
+        ordre = [{"date_limite": {"order": "asc", "missing": "_last"}}, {"premiere_vue": "desc"}]
 
     return {
         "size": taille,
+        "from": debut,
         "query": {"bool": {"must": [recherche], "filter": filtres}},
-        "sort": tri,
+        "sort": ordre,
         "track_total_hits": True,
-        "highlight": {"pre_tags": ["«"], "post_tags": ["»"],
+        "highlight": {"pre_tags": [balises[0]], "post_tags": [balises[1]],
                       "fields": {"objet": {"number_of_fragments": 0},
                                  "objet.arabe": {"number_of_fragments": 0}}},
         "aggs": {"par_type": {"terms": {"field": "type", "size": 10}}},
-    }
+    } | ({"post_filter": filtre_types} if filtre_types and comptes_toutes_categories else {})
+    # post_filter : les categories cochees filtrent les resultats, mais les comptes par
+    # categorie restent calcules sur toutes (utile pour les cases a cocher de la page web)
 
 
 def date_courte(texte):

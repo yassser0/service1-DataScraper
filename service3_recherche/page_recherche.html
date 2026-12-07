@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marchés publics : recherche</title>
+<style>
+  :root {
+    --papier:#EDF0F2; --plan:#FFFFFF; --encre:#1C2731; --gris:#5B6873; --trait:#C7CFD6; --filet:#DCE2E7;
+    --acier:#0E5560; --acier-pale:#DCEBEC; --ambre:#A86A12; --ambre-pale:#FBE5A8; --rouge:#B8322A;
+    --police: Bahnschrift, "DIN Alternate", "DIN 2014", "Segoe UI", system-ui, "Noto Naskh Arabic", sans-serif;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--papier); color:var(--encre); font:16px/1.5 var(--police);
+         font-variant-numeric:tabular-nums; }
+  a { color:var(--acier); text-underline-offset:2px; }
+  :focus-visible { outline:2px solid var(--acier); outline-offset:2px; }
+  .cadre { max-width:1080px; margin:0 auto; padding:20px 24px 64px; }
+
+  nav.pages { display:flex; flex-wrap:wrap; gap:4px 20px; white-space:nowrap; align-items:baseline; font-size:15px; margin-bottom:22px; }
+  nav.pages strong { font-weight:600; margin-right:auto; }
+  nav.pages a[aria-current] { color:var(--encre); text-decoration:none; font-weight:600;
+                              border-bottom:2px solid var(--acier); }
+
+  /* Barre de recherche */
+  h1 { margin:0 0 12px; font-size:clamp(26px, 3.6vw, 36px); line-height:1.1; font-weight:600; font-stretch:87.5%; }
+  form.cherche { display:flex; gap:0; }
+  form.cherche input[type=search] { flex:1; min-width:0; font:inherit; font-size:20px; padding:14px 16px;
+    border:2px solid var(--encre); border-right:0; border-radius:6px 0 0 6px; background:var(--plan); color:var(--encre); }
+  form.cherche input[type=search]:focus-visible { outline:none; border-color:var(--acier); }
+  form.cherche button { font:inherit; font-weight:600; font-size:17px; padding:0 24px; border:2px solid var(--encre);
+    background:var(--encre); color:#fff; border-radius:0 6px 6px 0; cursor:pointer; }
+  form.cherche button:hover { background:var(--acier); border-color:var(--acier); }
+  .aide { margin:6px 0 0; color:var(--gris); font-size:14px; }
+
+  /* Filtres rapides */
+  .filtres { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; margin:18px 0 0; }
+  .categories { display:flex; gap:6px; flex-wrap:wrap; }
+  .categories label { position:relative; }
+  .categories input { position:absolute; opacity:0; inset:0; margin:0; cursor:pointer; }
+  .categories span { display:inline-block; padding:4px 10px; border:1px solid var(--trait); border-radius:4px;
+    background:var(--plan); font-size:15px; font-weight:600; }
+  .categories span small { font-weight:400; color:var(--gris); margin-left:4px; }
+  .categories input:checked + span { background:var(--acier); border-color:var(--acier); color:#fff; }
+  .categories input:checked + span small { color:#D3E4E6; }
+  .categories input:focus-visible + span { outline:2px solid var(--acier); outline-offset:2px; }
+  .bascule { display:flex; align-items:center; gap:6px; font-size:15px; cursor:pointer; }
+  .bascule input { width:17px; height:17px; accent-color:var(--acier); margin:0; }
+  select, .plus input { font:inherit; font-size:15px; padding:5px 8px; border:1px solid var(--trait);
+    border-radius:4px; background:var(--plan); color:var(--encre); }
+  details.plus { flex-basis:100%; }
+  details.plus summary { cursor:pointer; color:var(--acier); font-size:15px; width:max-content; }
+  .grille { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:12px 16px; margin-top:12px; }
+  .grille label { display:flex; flex-direction:column; gap:3px; font-size:14px; color:var(--gris); }
+  .grille input { width:100%; color:var(--encre); }
+  .effacer { font:inherit; font-size:15px; background:none; border:0; color:var(--gris); text-decoration:underline;
+    cursor:pointer; padding:0; }
+
+  /* Ligne de resultat */
+  .compte { margin:28px 0 6px; font-size:15px; color:var(--gris); min-height:1.5em; }
+  .compte b { color:var(--encre); font-size:18px; }
+  ol.resultats { list-style:none; margin:0; padding:0; border-top:2px solid var(--encre); }
+  .fiche { display:grid; grid-template-columns:92px 1fr; gap:0 20px; padding:18px 0; border-bottom:1px solid var(--filet); }
+
+  /* Le compte a rebours de la date limite : la piece maitresse */
+  .rebours { text-align:left; padding-top:2px; }
+  .rebours .j { display:block; font-size:34px; line-height:.95; font-weight:600; font-stretch:75%; color:var(--acier);
+                white-space:nowrap; letter-spacing:-.02em; }
+  .rebours .date { display:block; font-size:13px; color:var(--gris); margin-top:4px; white-space:nowrap; }
+  .rebours.urgent .j { color:var(--ambre); }
+  .rebours.clos .j { color:var(--gris); font-size:22px; }
+  .rebours.sans .date { margin-top:6px; white-space:normal; line-height:1.3; }
+
+  .ligne1 { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; }
+  .cat { font-weight:600; color:var(--acier); }
+  .ref { font-weight:600; }
+  .vue { color:var(--gris); font-size:14px; margin-left:auto; }
+  .objet { margin:6px 0 8px; font-size:17px; line-height:1.45; max-width:72ch; text-align:left; }
+  mark { background:var(--ambre-pale); color:inherit; padding:0 1px; border-radius:2px; }
+  dl.infos { display:grid; grid-template-columns:max-content 1fr; gap:2px 12px; margin:0; font-size:15px; }
+  dl.infos dt { color:var(--gris); }
+  dl.infos dd { margin:0; }
+  .montant { font-weight:600; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .actions a { display:inline-flex; gap:6px; align-items:baseline; padding:4px 10px; border:1px solid var(--trait);
+    border-radius:4px; background:var(--plan); text-decoration:none; font-size:14px; color:var(--encre); }
+  .actions a.dce { border-color:var(--acier); background:var(--acier-pale); font-weight:600; }
+  .actions a:hover { border-color:var(--acier); }
+  .actions a small { color:var(--gris); font-weight:400; }
+  .actions a.portail { border-style:dashed; }
+
+  .vide, .erreur { padding:32px 0; max-width:60ch; }
+  .erreur { color:var(--rouge); }
+  .encore { display:block; margin:24px auto 0; font:inherit; font-weight:600; padding:10px 22px; border:2px solid var(--encre);
+    background:var(--plan); border-radius:6px; cursor:pointer; }
+  .encore:hover { border-color:var(--acier); color:var(--acier); }
+  [dir="rtl"] { font-family:"Segoe UI", "Noto Naskh Arabic", Tahoma, sans-serif; }
+
+  @media (max-width:640px) {
+    .fiche { grid-template-columns:64px 1fr; gap:0 12px; }
+    .rebours .j { font-size:24px; }
+    .rebours .date { font-size:12px; }
+    .vue { margin-left:0; flex-basis:100%; }
+    form.cherche input[type=search] { font-size:17px; }
+  }
+</style>
+</head>
+<body>
+<div class="cadre">
+  <nav class="pages" aria-label="Pages">
+    <strong>Marchés publics</strong>
+    <a href="/">Tableau de bord</a>
+    <a href="/recherche" aria-current="page">Recherche</a>
+  </nav>
+
+  <h1>Chercher un marché</h1>
+  <form class="cherche" id="formulaire" role="search">
+    <input type="search" id="q" name="q" autocomplete="off" dir="auto"
+           placeholder="Objet, acheteur, lieu, référence… en français ou en arabe"
+           aria-label="Mots à chercher">
+    <button type="submit">Chercher</button>
+  </form>
+  <p class="aide">Les accents, les majuscules et une faute de frappe par mot ne gênent pas. Touche « / » pour revenir ici.</p>
+
+  <div class="filtres">
+    <div class="categories" id="categories" role="group" aria-label="Catégories"></div>
+    <label class="bascule"><input type="checkbox" id="ouvertes"> Encore ouverts</label>
+    <label class="bascule"><input type="checkbox" id="avec_dce"> Avec DCE</label>
+    <label class="bascule">Trier
+      <select id="tri">
+        <option value="pertinence">par pertinence</option>
+        <option value="recent">les plus récents</option>
+        <option value="limite">date limite la plus proche</option>
+      </select>
+    </label>
+    <details class="plus" id="plus">
+      <summary>Plus de filtres</summary>
+      <div class="grille">
+        <label>Référence <input id="reference" placeholder="45/2026"></label>
+        <label>Lieu d'exécution <input id="lieu" placeholder="Casablanca"></label>
+        <label>Acheteur public <input id="acheteur" placeholder="commune Agadir"></label>
+        <label>Procédure <input id="procedure" placeholder="ouvert, restreint, négocié"></label>
+        <label>Estimation minimum (DH) <input id="estimation_min" type="number" min="0" step="1000"></label>
+        <label>Estimation maximum (DH) <input id="estimation_max" type="number" min="0" step="1000"></label>
+        <label>Date limite à partir du <input id="limite_apres" type="date"></label>
+        <label>Date limite jusqu'au <input id="limite_avant" type="date"></label>
+        <label>Détectées depuis le <input id="depuis" type="date"></label>
+      </div>
+      <p><button type="button" class="effacer" id="effacer">Effacer tous les filtres</button></p>
+    </details>
+  </div>
+
+  <p class="compte" id="compte" aria-live="polite"></p>
+  <ol class="resultats" id="resultats"></ol>
+  <button type="button" class="encore" id="encore" hidden>Afficher les suivants</button>
+</div>
+
+<script>
+const CATEGORIES = { AO:"Appels d'offres", PV:"Procès-verbaux", RD:"Résultats définitifs", DR:"Décisions de résiliation", RA:"Rapports d'achèvement" };
+const CHAMPS = ["reference", "lieu", "acheteur", "procedure", "estimation_min", "estimation_max", "limite_apres", "limite_avant", "depuis"];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const surligne = s => esc(s).replace(//g, "<mark>").replace(//g, "</mark>");
+let types = new Set(), comptes = {}, debut = 0, demande = 0;
+
+function parametres() {
+  const p = new URLSearchParams();
+  if ($("q").value.trim()) p.set("q", $("q").value.trim());
+  types.forEach(t => p.append("type", t));
+  if ($("ouvertes").checked) p.set("ouvertes", "true");
+  if ($("avec_dce").checked) p.set("avec_dce", "true");
+  if ($("tri").value !== "pertinence") p.set("tri", $("tri").value);
+  CHAMPS.forEach(c => { if ($(c).value.trim()) p.set(c, $(c).value.trim()); });
+  return p;
+}
+
+function lireAdresse() {
+  const p = new URLSearchParams(location.search);
+  $("q").value = p.get("q") || "";
+  types = new Set(p.getAll("type"));
+  $("ouvertes").checked = p.get("ouvertes") === "true";
+  $("avec_dce").checked = p.get("avec_dce") === "true";
+  $("tri").value = p.get("tri") || "pertinence";
+  let filtres = false;
+  CHAMPS.forEach(c => { $(c).value = p.get(c) || ""; filtres = filtres || !!p.get(c); });
+  $("plus").open = filtres;
+}
+
+function dessinerCategories() {
+  $("categories").innerHTML = Object.keys(CATEGORIES).map(t => `
+    <label title="${CATEGORIES[t]}"><input type="checkbox" value="${t}" ${types.has(t) ? "checked" : ""}>
+      <span>${t}<small>${comptes[t] ?? 0}</small></span></label>`).join("");
+}
+
+function rebours(dateLimite, type) {
+  if (!dateLimite) return `<div class="rebours sans"><span class="date">Pas de date limite</span></div>`;
+  const limite = new Date(dateLimite);                  // heure du Maroc, comme sur le portail
+  const jours = Math.ceil((limite - new Date()) / 86400000);
+  const date = limite.toLocaleDateString("fr-FR", { day:"2-digit", month:"2-digit", year:"2-digit" });
+  const heure = limite.toLocaleTimeString("fr-FR", { hour:"2-digit", minute:"2-digit" });
+  if (limite < new Date()) return `<div class="rebours clos" title="Date limite passée"><span class="j">Clos</span><span class="date">${date}</span></div>`;
+  const texte = jours <= 0 ? "Auj." : `J-${jours}`;
+  return `<div class="rebours ${jours <= 3 ? "urgent" : ""}" title="Date limite : ${date} à ${heure}">
+    <span class="j">${texte}</span><span class="date">${date}<br>${heure}</span></div>`;
+}
+
+const dh = n => n == null ? null : n.toLocaleString("fr-FR", { minimumFractionDigits:2, maximumFractionDigits:2 }) + " DH";
+const jourDetecte = t => t ? new Date(t).toLocaleString("fr-FR", { day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit" }) : "";
+
+function fiche(r) {
+  const infos = [["Acheteur", r.acheteur, "auto"], ["Lieu", r.lieu, "auto"], ["Procédure", r.procedure, ""],
+                 ["Estimation", dh(r.estimation), ""]]
+    .filter(([, v]) => v)
+    .map(([n, v, dir]) => `<dt>${n}</dt><dd ${dir ? `dir="${dir}"` : ""} class="${n === "Estimation" ? "montant" : ""}">${esc(v)}</dd>`).join("");
+  const fichiers = r.fichiers.map(f => `<a class="${f.dce ? "dce" : ""}" href="/fichier/${f.id}" download>
+      ${f.dce ? "Télécharger le DCE" : esc(f.nom)} <small>${String(f.mo).replace(".", ",")} Mo</small></a>`).join("");
+  return `<li class="fiche">
+    ${rebours(r.date_limite, r.type)}
+    <div>
+      <div class="ligne1"><span class="cat" title="${esc(CATEGORIES[r.type] || r.type)}">${esc(r.type)}</span>
+        <span class="ref">${esc(r.reference || "sans référence")}</span>
+        <span class="vue">détectée le ${jourDetecte(r.detectee)}</span></div>
+      <p class="objet" dir="auto">${surligne(r.objet)}</p>
+      <dl class="infos">${infos}</dl>
+      <div class="actions">${fichiers}
+        ${r.lien ? `<a class="portail" href="${esc(r.lien)}" target="_blank" rel="noopener">Voir sur le portail</a>` : ""}</div>
+    </div></li>`;
+}
+
+async function chercher(suite = false) {
+  const numero = ++demande;
+  debut = suite ? debut + 20 : 0;
+  const p = parametres();
+  history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
+  if (debut) p.set("debut", debut);
+  if (!suite) $("compte").textContent = "Recherche…";
+  try {
+    const r = await fetch("/api/recherche?" + p);
+    const d = await r.json();
+    if (numero !== demande) return;                      // une recherche plus recente a ete lancee
+    if (!r.ok) throw new Error(d.detail || d.erreur || "HTTP " + r.status);
+    comptes = d.par_type; dessinerCategories();
+    const sansCritere = !p.get("q") && [...p.keys()].filter(k => k !== "debut" && k !== "tri").length === 0;
+    $("compte").innerHTML = sansCritere
+      ? `Les dernières annonces détectées, sur <b>${d.total.toLocaleString("fr-FR")}</b> au total`
+      : `<b>${d.total.toLocaleString("fr-FR")}</b> marché${d.total > 1 ? "s" : ""} trouvé${d.total > 1 ? "s" : ""} en ${d.ms} ms`;
+    const lignes = d.resultats.map(fiche).join("");
+    if (suite) $("resultats").insertAdjacentHTML("beforeend", lignes);
+    else $("resultats").innerHTML = lignes || `<li class="vide">Aucun marché ne correspond.
+        Retirez un filtre, ou essayez un mot plus court (« route » plutôt que « routes provinciales »).</li>`;
+    $("encore").hidden = debut + d.resultats.length >= d.total;
+  } catch (e) {
+    if (numero !== demande) return;
+    $("compte").textContent = "";
+    $("resultats").innerHTML = `<li class="erreur">La recherche ne répond pas : ${esc(e.message)}.
+      Sur le PC serveur, vérifier que Docker Desktop est ouvert et que la tâche « Service 3 recherche » tourne.</li>`;
+    $("encore").hidden = true;
+  }
+}
+
+let minuteur;
+const plusTard = () => { clearTimeout(minuteur); minuteur = setTimeout(() => chercher(), 350); };
+$("formulaire").addEventListener("submit", e => { e.preventDefault(); chercher(); });
+$("q").addEventListener("input", plusTard);
+$("categories").addEventListener("change", e => { e.target.checked ? types.add(e.target.value) : types.delete(e.target.value); chercher(); });
+["ouvertes", "avec_dce", "tri"].forEach(id => $(id).addEventListener("change", () => chercher()));
+CHAMPS.forEach(c => $(c).addEventListener("input", plusTard));
+$("effacer").addEventListener("click", () => { CHAMPS.forEach(c => $(c).value = ""); chercher(); });
+$("encore").addEventListener("click", () => chercher(true));
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) { e.preventDefault(); $("q").focus(); }
+});
+lireAdresse(); dessinerCategories(); chercher();
+</script>
+</body>
+</html>

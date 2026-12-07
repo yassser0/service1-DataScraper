@@ -22,6 +22,13 @@ SILENCE_MAX_S2 = timedelta(minutes=20)  # plus de 20 min sans cycle = service 2 
 NUIT = ("00:05", "07:35")               # arret normal la nuit
 
 app = FastAPI(title="Marches publics - tableau de bord")
+
+# Page de recherche (service 3) : ajoutee seulement si opensearch-py est installe
+try:
+    from service3_recherche.web import routeur as routeur_recherche
+    app.include_router(routeur_recherche)
+except ImportError:
+    pass
 _db = None
 
 
@@ -232,7 +239,11 @@ PAGE = """<!DOCTYPE html>
          font-variant-numeric:tabular-nums; }
   a { color:var(--acier); text-underline-offset:2px; }
   a:focus-visible { outline:2px solid var(--acier); outline-offset:2px; border-radius:2px; }
-  .cadre { max-width:1180px; margin:0 auto; padding:28px 24px 56px; }
+  .cadre { max-width:1180px; margin:0 auto; padding:20px 24px 56px; }
+  nav.pages { display:flex; gap:20px; align-items:baseline; font-size:15px; margin-bottom:18px; }
+  nav.pages strong { font-weight:600; margin-right:auto; }
+  nav.pages a[aria-current] { color:var(--encre); text-decoration:none; font-weight:600;
+                              border-bottom:2px solid var(--acier); }
 
   /* En-tete : une phrase d'etat, en clair */
   .tete { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
@@ -313,6 +324,11 @@ PAGE = """<!DOCTYPE html>
 </head>
 <body>
 <div class="cadre">
+  <nav class="pages" aria-label="Pages">
+    <strong>Marchés publics</strong>
+    <a href="/" aria-current="page">Tableau de bord</a>
+    <a href="/recherche">Recherche</a>
+  </nav>
   <header class="tete">
     <div>
       <p class="source" id="source">Connexion à la base…</p>
