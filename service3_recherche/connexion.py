@@ -4,6 +4,7 @@ L'adresse d'OpenSearch se regle dans le .env (facultatif) :
     OPENSEARCH_URL=http://localhost:9200
 """
 import os
+import time
 
 from opensearchpy import OpenSearch
 
@@ -69,14 +70,21 @@ REGLAGES = {
 }
 
 
-def connecter() -> OpenSearch:
+def connecter(attente_max: int = 0) -> OpenSearch:
+    """Se connecte a OpenSearch. attente_max (secondes) : au demarrage du PC, Docker et
+    OpenSearch peuvent mettre quelques minutes a demarrer ; on les attend au lieu de planter."""
     client = OpenSearch(hosts=[URL], http_compress=True, timeout=30)
-    try:
-        client.info()
-    except Exception as erreur:
-        raise SystemExit(f"OpenSearch ne repond pas a {URL} : est-il demarre ?\n"
-                         f"  docker compose -f service3_recherche/docker-compose.yml up -d\n({erreur})")
-    return client
+    fin = time.monotonic() + attente_max
+    while True:
+        try:
+            client.info()
+            return client
+        except Exception as erreur:
+            if time.monotonic() >= fin:
+                raise SystemExit(f"OpenSearch ne repond pas a {URL} : est-il demarre ?\n"
+                                 f"  docker compose -f service3_recherche/docker-compose.yml up -d\n({erreur})")
+            print(f"OpenSearch pas encore pret ({URL}), nouvel essai dans 15 s...")
+            time.sleep(15)
 
 
 def creer_index(client: OpenSearch, recreer: bool = False):

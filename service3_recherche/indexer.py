@@ -117,7 +117,7 @@ def main():
     logging.getLogger("opensearch").setLevel(logging.WARNING)  # pas une ligne par requete
 
     db = connecter_mongo()
-    client = connecter()
+    client = connecter(attente_max=600 if args.continu else 0)  # en continu : attend Docker 10 min
     if creer_index(client, recreer=args.recreer):
         logging.info("Index '%s' cree.", INDEX)
 
