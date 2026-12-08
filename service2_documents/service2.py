@@ -28,12 +28,14 @@ from commun.notification import envoyer
 from commun.verrou import verrou_unique
 from service2_documents.file_documents import a_traiter, bilan, preparer
 from service2_documents.liens_documents import CATEGORIES, traiter_annonce
+from service2_documents.retraits import passage as controle_retraits
 from service2_documents.dce import identite
 from service2_documents.telechargeur import Telechargeurs
 
 JOURNAL = Path("outputs") / "journal_service2.log"
 PAUSE_PAGE = 3          # secondes entre deux pages de detail
 PAUSE_BLOCAGE = 30 * 60  # 30 min si le portail bloque
+INTERVALLE_RETRAITS = 60 * 60  # controle des annonces retirees du portail : une fois par heure
 
 
 def configurer_journal():
@@ -65,7 +67,8 @@ def chercher_fichiers(session, db, depuis: datetime, limite: int, avec_dce: bool
             annonces_vues += 1
             time.sleep(PAUSE_PAGE)
         annonces = list(db.annonces.find(
-            {"type": t, "premiere_vue": {"$gte": depuis}, "documents_cherches_le": {"$exists": False}},
+            {"type": t, "premiere_vue": {"$gte": depuis}, "documents_cherches_le": {"$exists": False},
+             "retiree_le": {"$exists": False}},
             # Les plus RECENTES d'abord : une nouvelle annonce n'attend jamais derriere un retard
             # (ex. la veille). Le retard est traite avec le temps qui reste a chaque cycle.
             sort=[("premiere_vue", -1)], limit=limite))
@@ -162,6 +165,7 @@ def _cycles(args, db, session, depuis, equipes):
     equipe = equipes[-1]
     cycle = 0
     blocages = 0
+    dernier_retraits = 0.0
     while True:
         if args.arret and dans_la_nuit(args.arret, args.reprise):
             logging.info("Arret de nuit (%s). Bilan : %s", args.arret, bilan(db))
@@ -181,6 +185,14 @@ def _cycles(args, db, session, depuis, equipes):
                          equipe.traites_depuis(avant), time.monotonic() - debut, bilan(db))
             du_nouveau = bool(vues)
             blocages = 0
+            if time.monotonic() - dernier_retraits >= INTERVALLE_RETRAITS:
+                dernier_retraits = time.monotonic()
+                r = controle_retraits(session, db)
+                logging.info("Retraits : %d page(s) relue(s), %d presente(s), %d absente(s) a confirmer, "
+                             "%d retiree(s)%s, %d remise(s)%s%s", r["lues"], r["presente"], r["absente"],
+                             r["retiree"], f" : {', '.join(r['retirees'])}" if r["retirees"] else "",
+                             r["remise"], f" : {', '.join(r['remises'])}" if r["remises"] else "",
+                             " - COUPE-CIRCUIT : portail suspect, rien marque" if r["coupe_circuit"] else "")
         except Bloque as erreur:
             logging.error("BLOQUE par le portail : %s. Pause de 30 min (recherche ET telechargements).", erreur)
             equipe.arreter()

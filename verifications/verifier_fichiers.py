@@ -34,10 +34,14 @@ def main():
     fin = debut + timedelta(days=1)
 
     db = connecter()
-    annonces = list(db.annonces.find({"premiere_vue": {"$gte": debut, "$lt": fin}}))
-    print(f"Base : {db.name} - annonces detectees le {jour:%d/%m/%Y} : {len(annonces)}\n")
+    toutes = list(db.annonces.find({"premiere_vue": {"$gte": debut, "$lt": fin}}))
+    # Les annonces retirees du portail par l'acheteur n'ont plus de fichiers a avoir : on les met a part
+    retirees = [a for a in toutes if a.get("retiree_le")]
+    annonces = [a for a in toutes if not a.get("retiree_le")]
+    print(f"Base : {db.name} - annonces detectees le {jour:%d/%m/%Y} : {len(toutes)}"
+          + (f" (dont {len(retirees)} retiree(s) du portail par l'acheteur, mises a part)" if retirees else "") + "\n")
 
-    problemes = {k: [] for k in ("en_attente", "sans_fichier", "abandon", "absent", "modifiee")}
+    problemes = {k: [] for k in ("en_attente", "sans_fichier", "sans_fichier_verifie", "abandon", "absent", "modifiee")}
     lignes = []
     for t in CATEGORIES:
         c = Counter()
@@ -57,7 +61,9 @@ def main():
                                           {"statut": 1, "cle_stockage": 1, "nom": 1}))
             if not docs:
                 c["sans_fichier"] += 1
-                problemes["sans_fichier"].append(ref)
+                # page relue par le controle des retraits : elle existe toujours, sans fichier joint
+                verifiee = a.get("verif_retrait_le") and not a.get("absente_le")
+                problemes["sans_fichier_verifie" if verifiee else "sans_fichier"].append(ref)
                 continue
             statuts = Counter(d["statut"] for d in docs)
             if statuts.get("abandon"):
@@ -85,7 +91,8 @@ def main():
 
     explications = {
         "en_attente": "pas encore traitees par le service 2 (normal s'il rattrape son retard)",
-        "sans_fichier": "aucun fichier trouve sur la page : verifier sur le portail si c'est normal",
+        "sans_fichier": "aucun fichier trouve sur la page ; sera relue par le controle des retraits",
+        "sans_fichier_verifie": "page relue : elle existe, l'acheteur n'a joint aucun fichier (normal)",
         "abandon": "un fichier abandonne apres 5 echecs : a relancer (--reessayer-echecs)",
         "absent": "telecharge d'apres la base mais absent du disque : --refaire-absents --avec-dce",
         "modifiee": "modifiee par l'acheteur APRES la recherche : le service 2 la relit (normal si recent)",
@@ -95,7 +102,7 @@ def main():
     for cle, refs in problemes.items():
         if not refs:
             continue
-        if cle != "en_attente":
+        if cle not in ("en_attente", "sans_fichier_verifie"):
             graves += len(refs)
         suite = f" (+{len(refs) - MAX_LISTE})" if len(refs) > MAX_LISTE else ""
         print(f"{cle.upper():<13}{len(refs):>4} : {explications[cle]}")
@@ -119,8 +126,9 @@ def main():
         texte = (f"{icone} Controle service 2 du {jour:%d/%m} : {total['detectees']} annonces, "
                  f"{total['complete']} completes, {total['en_cours']} en cours, "
                  f"{total['en_attente']} en attente, {total['sans_fichier']} sans fichier, "
-                 f"{total['abandon']} abandon, {total['absent']} absent, {total['modifiee']} modifiee(s).")
-        for cle, refs in problemes.items():
+                 f"{total['abandon']} abandon, {total['absent']} absent, {total['modifiee']} modifiee(s)."
+                 + (f" {len(retirees)} retiree(s) du portail par l'acheteur." if retirees else ""))
+        for cle, refs in list(problemes.items()) + [("retirees", [f"{a['type']} {a['reference']}" for a in retirees])]:
             if refs:
                 suite = f" (+{len(refs) - MAX_LISTE})" if len(refs) > MAX_LISTE else ""
                 texte += f"\n{cle.upper()} : {', '.join(refs[:MAX_LISTE])}{suite}"

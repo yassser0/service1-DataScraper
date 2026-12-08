@@ -72,18 +72,25 @@ def main():
     print(f"Test du moteur de recherche - {datetime.now():%d/%m/%Y %H:%M}\n")
 
     print("1) Complet")
-    base, index = db.annonces.estimated_document_count(), client.count(index=INDEX)["count"]
-    controle("L'index contient toutes les annonces", base - index <= 20, f"{index} dans l'index / {base} en base")
+    base = db.annonces.count_documents({"retiree_le": {"$exists": False}})  # sans les annonces retirees
+    index = client.count(index=INDEX)["count"]
+    controle("L'index contient toutes les annonces", abs(base - index) <= 20, f"{index} dans l'index / {base} en base")
+    retirees = list(db.annonces.find({"retiree_le": {"$exists": True}}, {"cle": 1}).limit(50))
+    restantes = [a["cle"] for a in retirees if client.exists(index=INDEX, id=a["cle"])]
+    controle("Aucune annonce retiree du portail n'est cherchable", not restantes,
+             f"{len(retirees)} retiree(s) verifiee(s)")
 
     print("\n2) A jour")
     limite = datetime.now(timezone.utc) - timedelta(minutes=5)  # l'indexeur passe toutes les 2 min
-    recentes = list(db.annonces.find({"premiere_vue": {"$lt": limite}}, {"cle": 1, "type": 1, "reference": 1})
+    recentes = list(db.annonces.find({"premiere_vue": {"$lt": limite}, "retiree_le": {"$exists": False}},
+                                     {"cle": 1, "type": 1, "reference": 1})
                     .sort("premiere_vue", -1).limit(10))
     absentes = [f"{a['type']} {a['reference']}" for a in recentes if not client.exists(index=INDEX, id=a["cle"])]
     controle("Les 10 dernieres annonces (detectees il y a plus de 5 min) sont cherchables", not absentes,
              f"absentes : {', '.join(absentes)}" if absentes else "")
 
-    echantillon = list(db.annonces.aggregate([{"$match": {"objet": {"$nin": [None, ""]}}},
+    echantillon = list(db.annonces.aggregate([{"$match": {"objet": {"$nin": [None, ""]},
+                                                          "retiree_le": {"$exists": False}}},
                                               {"$sample": {"size": args.echantillon}}]))
 
     print(f"\n3) Par reference ({len(echantillon)} annonces au hasard)")

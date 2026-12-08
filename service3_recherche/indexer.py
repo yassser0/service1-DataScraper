@@ -13,7 +13,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from opensearchpy import helpers
+from opensearchpy import NotFoundError, helpers
 
 from commun.mongo import connecter as connecter_mongo
 from commun.verrou import verrou_unique
@@ -74,15 +74,32 @@ def document_recherche(annonce: dict, fichiers: dict = None) -> dict:
     return doc
 
 
+ACTIVES = {"retiree_le": {"$exists": False}}  # les annonces retirees du portail ne sont pas cherchables
+
+
 def annonces_a_indexer(db, depuis=None):
     """Toutes les annonces (depuis=None), ou celles nouvelles, modifiees ou dont un
-    fichier a ete telecharge depuis 'depuis'."""
+    fichier a ete telecharge depuis 'depuis'. Jamais les annonces retirees du portail."""
     if depuis is None:
-        return db.annonces.find({}, {"_id": 0})
+        return db.annonces.find(ACTIVES, {"_id": 0})
     cles_fichiers = db.documents.distinct("annonce_cle", {"telecharge_le": {"$gte": depuis}})
-    return db.annonces.find({"$or": [{"premiere_vue": {"$gte": depuis}},
-                                     {"modifiee_le": {"$gte": depuis}},
-                                     {"cle": {"$in": cles_fichiers}}]}, {"_id": 0})
+    return db.annonces.find({**ACTIVES, "$or": [{"premiere_vue": {"$gte": depuis}},
+                                                {"modifiee_le": {"$gte": depuis}},
+                                                {"remise_le": {"$gte": depuis}},  # retiree par erreur puis remise
+                                                {"cle": {"$in": cles_fichiers}}]}, {"_id": 0})
+
+
+def retirer_de_l_index(db, client, depuis=None) -> int:
+    """Enleve de l'index les annonces retirees du portail (toutes, ou celles retirees depuis 'depuis')."""
+    filtre = {"retiree_le": {"$gte": depuis}} if depuis else {"retiree_le": {"$exists": True}}
+    n = 0
+    for a in db.annonces.find(filtre, {"cle": 1}):
+        try:
+            client.delete(index=INDEX, id=a["cle"])
+            n += 1
+        except NotFoundError:  # deja absente de l'index
+            pass
+    return n
 
 
 def indexer(db, client, depuis=None, paquet: int = 500) -> int:
@@ -103,6 +120,9 @@ def indexer(db, client, depuis=None, paquet: int = 500) -> int:
             lot = []
     if lot:
         total += envoyer(lot)
+    retirees = retirer_de_l_index(db, client, depuis)
+    if retirees:
+        logging.info("%d annonce(s) retiree(s) du portail enlevee(s) de la recherche", retirees)
     client.indices.refresh(index=INDEX)  # rend les annonces cherchables tout de suite
     return total
 
