@@ -15,8 +15,9 @@ Securites (une annonce ne doit jamais etre cachee par erreur) :
   - il faut le texte exact "Aucune consultation trouvee" ; erreur reseau, blocage ou page
     bizarre -> aucune conclusion ;
   - il faut DEUX constats a au moins 30 min d'ecart ;
-  - coupe-circuit : si plus de la moitie des pages relues dans un passage sont "absentes"
-    (au moins 4), c'est le portail qui a un probleme -> on ne marque rien ;
+  - coupe-circuit : chaque passage relit aussi 2 annonces TEMOINS (recentes, avec leurs
+    fichiers telecharges : elles existent forcement). Si un temoin parait absent, c'est le
+    portail qui a un probleme -> on ne marque rien ;
   - une annonce retiree est relue une fois par jour pendant 7 jours : si elle reapparait,
     elle est remise automatiquement ;
   - on peut la remettre a la main : --remettre <reference>.
@@ -27,6 +28,7 @@ Lancement a la main :  python -m service2_documents.retraits                    
 """
 import argparse
 import logging
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -41,7 +43,7 @@ CONFIRMATION = timedelta(minutes=30)    # delai minimum entre les deux constats
 RECONTROLE = timedelta(hours=24)        # une annonce presente est relue au plus une fois par jour
 MAX_PAR_PASSAGE = 20
 PAUSE_PAGE = 3
-COUPE_CIRCUIT = (4, 0.5)                # au moins 4 pages relues ET plus de 50 % absentes -> portail suspect
+NB_TEMOINS = 2                          # annonces existantes relues a chaque passage (coupe-circuit)
 
 
 def maintenant():
@@ -102,6 +104,16 @@ def suspectes(db, limite: int = MAX_PAR_PASSAGE) -> list:
     return liste[:limite]
 
 
+def temoins(db, exclure: set, nombre: int = NB_TEMOINS) -> list:
+    """Annonces qui existent forcement : detectees ces 2 derniers jours, fichiers telecharges, non suspectes."""
+    t = maintenant()
+    cles = db.documents.distinct("annonce_cle", {"statut": "telecharge", "telecharge_le": {"$gte": t - timedelta(days=2)}})
+    candidates = [c for c in cles if c not in exclure]
+    choisies = random.sample(candidates, min(nombre, len(candidates)))
+    return list(db.annonces.find({"cle": {"$in": choisies}, "retiree_le": {"$exists": False},
+                                  "absente_le": {"$exists": False}, "lien": {"$exists": True}}))
+
+
 def lire(session, annonce: dict) -> bool:
     """Relit la page de l'annonce. Vrai si le portail dit "Aucune consultation trouvee"."""
     html = requete(session, "GET", annonce["lien"]).text
@@ -143,8 +155,28 @@ def passage(session, db, limite: int = MAX_PAR_PASSAGE) -> dict:
     le portail semble normal (coupe-circuit). Les erreurs de page (sauf blocage) sont ignorees."""
     bilan = {"lues": 0, "presente": 0, "absente": 0, "retiree": 0, "remise": 0, "toujours_retiree": 0,
              "retirees": [], "remises": [], "coupe_circuit": False}
+    a_lire = suspectes(db, limite)
+    if not a_lire:
+        return bilan
+
+    # Coupe-circuit : des annonces qui existent forcement doivent etre vues presentes
+    for temoin in temoins(db, {a["cle"] for a in a_lire}):
+        try:
+            absent = lire(session, temoin)
+        except Exception as erreur:
+            if type(erreur).__name__ == "Bloque":
+                raise
+            absent = True  # temoin illisible : on ne prend pas de risque
+        finally:
+            time.sleep(PAUSE_PAGE)
+        if absent:
+            bilan["coupe_circuit"] = True
+            logging.warning("Retraits : l'annonce temoin %s %s (qui existe) parait introuvable : "
+                            "portail suspect, aucune annonce marquee.", temoin["type"], temoin["reference"])
+            return bilan
+
     constats = []
-    for annonce in suspectes(db, limite):
+    for annonce in a_lire:
         try:
             constats.append((annonce, lire(session, annonce)))
         except Exception as erreur:
@@ -154,13 +186,6 @@ def passage(session, db, limite: int = MAX_PAR_PASSAGE) -> dict:
         finally:
             time.sleep(PAUSE_PAGE)
     bilan["lues"] = len(constats)
-    absentes = sum(1 for a, absente in constats if absente and not a.get("retiree_le"))
-    nouvelles = sum(1 for a, _ in constats if not a.get("retiree_le"))
-    if nouvelles >= COUPE_CIRCUIT[0] and absentes / nouvelles > COUPE_CIRCUIT[1]:
-        bilan["coupe_circuit"] = True  # trop d'absences d'un coup : probleme du portail, on ne marque rien
-        logging.warning("Retraits : %d page(s) sur %d 'introuvables' d'un coup : portail suspect, "
-                        "aucune annonce marquee.", absentes, nouvelles)
-        return bilan
     for annonce, absente in constats:
         resultat = appliquer(db, annonce, absente)
         bilan[resultat] += 1
