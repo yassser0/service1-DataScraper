@@ -175,7 +175,7 @@
     <p class="compte" id="compte" aria-live="polite"></p>
     <a class="csv" id="csv" href="#" download hidden>Télécharger en Excel <small id="csv-nombre"></small></a>
   </div>
-  <p class="approchant" id="approchant" hidden>Aucun marché ne contient exactement ces mots.
+  <p class="approchant" id="approchant" hidden>Ces mots n'ont pas été trouvés tels quels.
     Voici les résultats approchants, en tolérant une faute de frappe par mot.</p>
   <ol class="resultats" id="resultats"></ol>
   <button type="button" class="encore" id="encore" hidden>Afficher les suivants</button>
@@ -294,7 +294,7 @@ async function chercher(suite = false) {
     $("csv").href = "/api/recherche.xlsx?" + avecDebut;
     $("csv").hidden = d.total === 0;
     $("csv-nombre").textContent = `${d.total.toLocaleString("fr-FR")} annonce${d.total > 1 ? "s" : ""}`;
-    $("approchant").hidden = !d.approchant;
+    $("approchant").hidden = !(d.approchant || d.documents_approchants);
     const lignes = d.resultats.map(fiche).join("");
     if (suite) $("resultats").insertAdjacentHTML("beforeend", lignes);
     else $("resultats").innerHTML = lignes || `<li class="vide">Aucun marché ne correspond.

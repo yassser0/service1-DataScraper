@@ -146,6 +146,7 @@ def api_recherche(q: str = "", type: Optional[List[str]] = Query(None), referenc
         "par_type": {b["key"]: b["doc_count"] for b in reponse["aggregations"]["par_type"]["buckets"]},
         "debut": debut, "par_page": PAR_PAGE, "resultats": resultats, "approchant": approchant,
         "annonces_par_documents": len(trouves),
+        "documents_approchants": any(t.get("approchant") for t in trouves.values()),
     }
 
 

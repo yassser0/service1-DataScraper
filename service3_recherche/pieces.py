@@ -138,15 +138,15 @@ def retirer_pieces(client, cles_annonces: list) -> int:
     return r.get("deleted", 0)
 
 
-def construire_requete_pieces(texte: str, types=None, taille: int = 20, debut: int = 0) -> dict:
+def construire_requete_pieces(texte: str, types=None, taille: int = 20, tolerance: bool = False) -> dict:
     """Tous les mots doivent etre dans la piece ; extraits du texte autour des mots trouves."""
     filtres = [{"term": {"statut": "ok"}}]
     if types:
         filtres.append({"terms": {"type": [t.upper() for t in types]}})
     return {
-        "size": taille, "from": debut, "track_total_hits": True,
+        "size": taille, "track_total_hits": True,
         "_source": {"excludes": ["texte"]},  # le texte entier est trop gros : seulement les extraits
-        "query": {"bool": {"must": [requete_texte_pieces(texte)], "filter": filtres}},
+        "query": {"bool": {"must": [requete_texte_pieces(texte, tolerance)], "filter": filtres}},
         "highlight": {"pre_tags": ["«"], "post_tags": ["»"],
                       "fields": {"texte": {"fragment_size": 160, "number_of_fragments": 2},
                                  "texte.arabe": {"fragment_size": 160, "number_of_fragments": 2}}},
@@ -154,21 +154,39 @@ def construire_requete_pieces(texte: str, types=None, taille: int = 20, debut: i
     }
 
 
-def requete_texte_pieces(texte: str) -> dict:
+def requete_texte_pieces(texte: str, tolerance: bool = False) -> dict:
     """La partie "mots" de la recherche dans les pieces : tous les mots exiges ;
-    avec des guillemets ou un -mot, la meme syntaxe que la recherche des annonces."""
+    avec des guillemets ou un -mot, la meme syntaxe que la recherche des annonces.
+    tolerance=True : une faute de frappe par mot (les 2 premieres lettres doivent etre justes)."""
     champs = ["texte", "texte.arabe", "piece^2"]
-    if '"' in texte or any(m.startswith("-") and len(m) > 1 for m in texte.split()):
+    if tolerance:
+        return {"multi_match": {"query": texte, "fields": champs, "type": "best_fields",
+                                "fuzziness": "AUTO", "prefix_length": 2, "operator": "and"}}
+    if avec_syntaxe(texte):
         return {"simple_query_string": {"query": texte, "fields": champs, "default_operator": "and",
                                         "flags": "PHRASE|NOT|PRECEDENCE|WHITESPACE|AND|OR"}}
     return {"multi_match": {"query": texte, "fields": champs, "type": "cross_fields", "operator": "and"}}
 
 
+def avec_syntaxe(texte: str) -> bool:
+    return '"' in texte or any(m.startswith("-") and len(m) > 1 for m in texte.split())
+
+
 def extraits_par_annonce(client, texte: str, types=None, balises=("«", "»"), annonces_max: int = 500) -> dict:
-    """Pour la page web : {cle d'annonce: {"score": ..., "extraits": [2 meilleures pieces avec extraits]}},
-    les annonces dont les FICHIERS contiennent les mots. Vide si l'index des pieces n'existe pas encore."""
+    """Pour la page web : {cle d'annonce: {"score": ..., "extraits": [2 meilleures pieces avec extraits],
+    "approchant": bool}}, les annonces dont les FICHIERS contiennent les mots. Exact d'abord ; si rien
+    n'est trouve, une faute de frappe toleree par mot. Vide si l'index des pieces n'existe pas encore."""
     if not texte.strip() or not client.indices.exists(index=INDEX_PIECES):
         return {}
+    resultat = _extraits(client, texte, types, balises, annonces_max, tolerance=False)
+    if not resultat and not avec_syntaxe(texte):
+        resultat = _extraits(client, texte, types, balises, annonces_max, tolerance=True)
+        for r in resultat.values():
+            r["approchant"] = True
+    return resultat
+
+
+def _extraits(client, texte, types, balises, annonces_max, tolerance) -> dict:
     filtres = [{"term": {"statut": "ok"}}]
     if types:
         filtres.append({"terms": {"type": [t.upper() for t in types]}})
@@ -177,7 +195,7 @@ def extraits_par_annonce(client, texte: str, types=None, balises=("«", "»"), a
                              "texte.arabe": {"fragment_size": 180, "number_of_fragments": 1}}}
     corps = {
         "size": 0,
-        "query": {"bool": {"must": [requete_texte_pieces(texte)], "filter": filtres}},
+        "query": {"bool": {"must": [requete_texte_pieces(texte, tolerance)], "filter": filtres}},
         "aggs": {"par_annonce": {
             "terms": {"field": "annonce_cle", "size": annonces_max, "order": {"meilleur": "desc"}},
             "aggs": {"meilleur": {"max": {"script": {"source": "_score"}}},
@@ -194,7 +212,8 @@ def extraits_par_annonce(client, texte: str, types=None, balises=("«", "»"), a
             extraits.append({"piece": s["piece"], "fichier": s["fichier"], "document_id": s["document_id"],
                              "nb_pages": s.get("nb_pages"),
                              "extrait": (surligne.get("texte") or surligne.get("texte.arabe") or [""])[0]})
-        resultat[b["key"]] = {"score": b["meilleur"]["value"], "fichiers": b["doc_count"], "extraits": extraits}
+        resultat[b["key"]] = {"score": b["meilleur"]["value"], "fichiers": b["doc_count"], "extraits": extraits,
+                              "approchant": False}
     return resultat
 
 
@@ -238,6 +257,9 @@ def main():
         ap.error('donner des mots a chercher, ex. : python -m service3_recherche.pieces "bitume"')
 
     r = client.search(index=INDEX_PIECES, body=construire_requete_pieces(args.texte, args.type, args.nombre))
+    if r["hits"]["total"]["value"] == 0 and not avec_syntaxe(args.texte):
+        r = client.search(index=INDEX_PIECES, body=construire_requete_pieces(args.texte, args.type, args.nombre, True))
+        print("\nAucun resultat exact : resultats approchants (une faute de frappe toleree par mot).")
     print(f"\n{r['hits']['total']['value']} fichier(s) trouve(s), dans {r['aggregations']['annonces']['value']} "
           f"annonce(s) ({r['took']} ms)\n")
     for i, h in enumerate(r["hits"]["hits"], 1):
