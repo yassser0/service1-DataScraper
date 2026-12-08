@@ -1,0 +1,212 @@
+"""Service 3 - recherche dans le TEXTE des fichiers (avis, PV, resultats, contenu des DCE).
+
+Index OpenSearch "pieces" : un document par fichier lu (un PDF seul, ou chaque fichier d'un zip).
+L'extraction tourne EN FOND dans le service 3 (avec l'indexation des annonces) : les fichiers les
+plus recents d'abord, puis le retard, quelques fichiers a la fois pour ne pas surcharger le PC.
+
+Lancement :
+    python -m service3_recherche.pieces "bitume"                     chercher dans les documents
+    python -m service3_recherche.pieces "bitume" --type AO
+    python -m service3_recherche.pieces --bilan                      combien de fichiers sont lus
+    python -m service3_recherche.pieces --extraire 20                lire 20 fichiers maintenant (test)
+"""
+import argparse
+import copy
+import logging
+import time
+from datetime import datetime, timezone
+
+from opensearchpy import helpers
+
+from commun.mongo import connecter as connecter_mongo
+from service2_documents.stockage import chemin_de
+from service3_recherche.connexion import REGLAGES, connecter
+from service3_recherche.extraction import extraire
+
+INDEX_PIECES = "pieces"
+PAR_PASSAGE = 5          # fichiers lus par passage
+PAUSE_VIDE = 60          # secondes d'attente quand il n'y a plus rien a lire
+PAUSE_FICHIER = 1        # petite pause entre deux fichiers : le PC sert aussi aux services 1 et 2
+
+REGLAGES_PIECES = {
+    "settings": copy.deepcopy(REGLAGES["settings"]),  # memes analyses francais / arabe que les annonces
+    "mappings": {
+        "dynamic": "strict",
+        "properties": {
+            "document_id": {"type": "keyword"},
+            "annonce_cle": {"type": "keyword"},
+            "type": {"type": "keyword"},
+            "reference": {"type": "keyword"},
+            "fichier": {"type": "keyword"},          # le fichier telecharge (ex. dossier_consultation.zip)
+            "piece": {"type": "text", "analyzer": "sans_accent",  # le fichier lu (ex. DCE/CPS.pdf dans le zip)
+                      "fields": {"exacte": {"type": "keyword"}}},
+            "format": {"type": "keyword"},
+            "statut": {"type": "keyword"},           # ok, vide (scanne), non_lu, erreur
+            "nb_pages": {"type": "integer"},
+            "texte": {"type": "text", "analyzer": "francais",
+                      "fields": {"arabe": {"type": "text", "analyzer": "arabe"}}},
+            "lu_le": {"type": "date"},
+        },
+    },
+}
+
+
+def creer_index_pieces(client, recreer: bool = False) -> bool:
+    if recreer and client.indices.exists(index=INDEX_PIECES):
+        client.indices.delete(index=INDEX_PIECES)
+    if not client.indices.exists(index=INDEX_PIECES):
+        client.indices.create(index=INDEX_PIECES, body=REGLAGES_PIECES)
+        return True
+    return False
+
+
+def a_lire(db, limite: int):
+    """Fichiers telecharges pas encore lus, les plus recents d'abord (annonces retirees exclues)."""
+    retirees = db.annonces.distinct("cle", {"retiree_le": {"$exists": True}})
+    return list(db.documents.find({"statut": "telecharge", "texte_lu_le": {"$exists": False},
+                                   "cle_stockage": {"$exists": True}, "annonce_cle": {"$nin": retirees}})
+                .sort("telecharge_le", -1).limit(limite))
+
+
+def lire_document(db, client, doc: dict) -> dict:
+    """Lit un fichier telecharge, envoie ses pieces dans l'index, note le resultat dans MongoDB."""
+    chemin = chemin_de(doc["cle_stockage"])
+    fichier = chemin.name
+    maintenant = datetime.now(timezone.utc)
+    if not chemin.exists():
+        db.documents.update_one({"_id": doc["_id"]}, {"$set": {"texte_lu_le": maintenant, "texte_statut": "absent"}})
+        return {"absent": True}
+    pieces = extraire(chemin, fichier)
+    actions = [{
+        "_index": INDEX_PIECES, "_id": f"{doc['_id']}:{i}",
+        "_source": {"document_id": str(doc["_id"]), "annonce_cle": doc["annonce_cle"], "type": doc.get("type"),
+                    "reference": doc.get("reference"), "fichier": fichier, "piece": p["piece"],
+                    "format": p["format"], "statut": p["statut"], "nb_pages": p["nb_pages"],
+                    "texte": p["texte"] or None, "lu_le": maintenant.isoformat()},
+    } for i, p in enumerate(pieces)]
+    if actions:  # par petits paquets : un DCE peut faire plusieurs Mo de texte
+        helpers.bulk(client, actions, chunk_size=20, max_chunk_bytes=8 * 1024 ** 2, max_retries=3)
+    compte = {s: sum(1 for p in pieces if p["statut"] == s) for s in ("ok", "vide", "non_lu", "erreur")}
+    db.documents.update_one({"_id": doc["_id"]}, {"$set": {
+        "texte_lu_le": maintenant, "texte_pieces": len(pieces), "texte_pieces_lues": compte["ok"],
+        "texte_scannees": compte["vide"], "texte_statut": "ok" if compte["ok"] else "sans_texte"}})
+    return compte
+
+
+def passage(db, client, limite: int = PAR_PASSAGE) -> int:
+    """Lit jusqu'a 'limite' fichiers. Retourne le nombre de fichiers lus."""
+    docs = a_lire(db, limite)
+    for doc in docs:
+        try:
+            compte = lire_document(db, client, doc)
+            nom = chemin_de(doc["cle_stockage"]).name
+            if compte.get("absent"):
+                logging.warning("Texte : %s %s - %s : fichier ABSENT du disque", doc.get("type"), doc.get("reference"), nom)
+            else:
+                logging.info("Texte : %s %s - %s : %d piece(s) lue(s), %d scannee(s), %d format non lu, %d abimee(s)",
+                             doc.get("type"), doc.get("reference"), nom, compte["ok"], compte["vide"],
+                             compte["non_lu"], compte["erreur"])
+        except Exception as erreur:  # un fichier abime ne bloque pas les suivants
+            logging.warning("Texte : %s %s illisible (%r)", doc.get("type"), doc.get("reference"), erreur)
+            db.documents.update_one({"_id": doc["_id"]}, {"$set": {
+                "texte_lu_le": datetime.now(timezone.utc), "texte_statut": "erreur", "texte_erreur": repr(erreur)[:300]}})
+        time.sleep(PAUSE_FICHIER)
+    if docs:
+        client.indices.refresh(index=INDEX_PIECES)
+    return len(docs)
+
+
+def boucle(db, client, arret):
+    """En fond dans le service 3 : lit les fichiers au fur et a mesure (arret : threading.Event)."""
+    creer_index_pieces(client)
+    while not arret.is_set():
+        try:
+            lus = passage(db, client)
+        except Exception as erreur:  # OpenSearch ou MongoDB indisponible un instant
+            logging.error("Texte : passage en echec (%r), nouvel essai dans 1 min", erreur)
+            lus = 0
+        if not lus:
+            arret.wait(PAUSE_VIDE)
+
+
+def retirer_pieces(client, cles_annonces: list) -> int:
+    """Enleve de l'index les pieces des annonces retirees du portail."""
+    if not cles_annonces or not client.indices.exists(index=INDEX_PIECES):
+        return 0
+    r = client.delete_by_query(index=INDEX_PIECES, body={"query": {"terms": {"annonce_cle": cles_annonces}}},
+                               conflicts="proceed")
+    return r.get("deleted", 0)
+
+
+def construire_requete_pieces(texte: str, types=None, taille: int = 20, debut: int = 0) -> dict:
+    """Tous les mots doivent etre dans la piece ; extraits du texte autour des mots trouves."""
+    filtres = [{"term": {"statut": "ok"}}]
+    if types:
+        filtres.append({"terms": {"type": [t.upper() for t in types]}})
+    return {
+        "size": taille, "from": debut, "track_total_hits": True,
+        "_source": {"excludes": ["texte"]},  # le texte entier est trop gros : seulement les extraits
+        "query": {"bool": {"must": [{"multi_match": {"query": texte, "fields": ["texte", "texte.arabe", "piece^2"],
+                                                     "type": "cross_fields", "operator": "and"}}],
+                           "filter": filtres}},
+        "highlight": {"pre_tags": ["«"], "post_tags": ["»"],
+                      "fields": {"texte": {"fragment_size": 160, "number_of_fragments": 2},
+                                 "texte.arabe": {"fragment_size": 160, "number_of_fragments": 2}}},
+        "aggs": {"annonces": {"cardinality": {"field": "annonce_cle"}}},
+    }
+
+
+def bilan(db) -> dict:
+    total = db.documents.count_documents({"statut": "telecharge"})
+    lus = db.documents.count_documents({"statut": "telecharge", "texte_lu_le": {"$exists": True}})
+    avec_texte = db.documents.count_documents({"texte_statut": "ok"})
+    pieces = list(db.documents.aggregate([{"$match": {"texte_lu_le": {"$exists": True}}},
+                                          {"$group": {"_id": None, "p": {"$sum": "$texte_pieces"},
+                                                      "l": {"$sum": "$texte_pieces_lues"},
+                                                      "s": {"$sum": "$texte_scannees"}}}]))
+    p = pieces[0] if pieces else {"p": 0, "l": 0, "s": 0}
+    absents = db.documents.count_documents({"texte_statut": "absent"})
+    return {"fichiers": total, "lus": lus, "restants": total - lus, "avec_texte": avec_texte, "absents": absents,
+            "pieces": p["p"], "pieces_lues": p["l"], "pieces_scannees": p["s"]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Chercher dans le texte des fichiers (avis, PV, DCE)")
+    ap.add_argument("texte", nargs="?", default="")
+    ap.add_argument("--type", action="append", choices=["AO", "PV", "RD", "DR", "RA"])
+    ap.add_argument("--nombre", type=int, default=10)
+    ap.add_argument("--bilan", action="store_true", help="avancement de la lecture des fichiers")
+    ap.add_argument("--extraire", type=int, metavar="N", help="lire N fichiers maintenant (test)")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("opensearch").setLevel(logging.WARNING)
+    db, client = connecter_mongo(), connecter()
+
+    if args.extraire:
+        creer_index_pieces(client)
+        passage(db, client, args.extraire)
+    if args.bilan or args.extraire:
+        b = bilan(db)
+        print(f"\nFichiers telecharges : {b['fichiers']} - lus : {b['lus']} - reste a lire : {b['restants']}"
+              + (f" - absents du disque : {b['absents']}" if b["absents"] else ""))
+        print(f"Fichiers avec du texte : {b['avec_texte']} - pieces lues : {b['pieces_lues']} sur {b['pieces']}"
+              f" (scannees, a lire plus tard par OCR : {b['pieces_scannees']})")
+        return
+    if not args.texte.strip():
+        ap.error('donner des mots a chercher, ex. : python -m service3_recherche.pieces "bitume"')
+
+    r = client.search(index=INDEX_PIECES, body=construire_requete_pieces(args.texte, args.type, args.nombre))
+    print(f"\n{r['hits']['total']['value']} fichier(s) trouve(s), dans {r['aggregations']['annonces']['value']} "
+          f"annonce(s) ({r['took']} ms)\n")
+    for i, h in enumerate(r["hits"]["hits"], 1):
+        s = h["_source"]
+        dans = f"  (dans {s['fichier']})" if s["piece"] != s["fichier"] else ""
+        print(f"{i:>2}. [{s['type']}] {s['reference']}   {s['piece']}{dans}"
+              + (f"   {s['nb_pages']} pages" if s.get("nb_pages") else ""))
+        for extrait in h.get("highlight", {}).get("texte", []) + h.get("highlight", {}).get("texte.arabe", []):
+            print(f"      … {extrait} …")
+        print()
+
+
+if __name__ == "__main__":
+    main()

@@ -7,3 +7,5 @@ tzdata
 fastapi
 uvicorn
 opensearch-py
+pypdf
+python-docx

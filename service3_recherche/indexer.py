@@ -10,6 +10,7 @@ Lancement :
 """
 import argparse
 import logging
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -17,7 +18,7 @@ from opensearchpy import NotFoundError, helpers
 
 from commun.mongo import connecter as connecter_mongo
 from commun.verrou import verrou_unique
-from service3_recherche import etat
+from service3_recherche import etat, pieces
 from service3_recherche.connexion import INDEX, connecter, creer_index
 
 CHAMPS = ("cle", "type", "reference", "objet", "detail", "acheteur", "lieu_execution",
@@ -92,13 +93,15 @@ def annonces_a_indexer(db, depuis=None):
 def retirer_de_l_index(db, client, depuis=None) -> int:
     """Enleve de l'index les annonces retirees du portail (toutes, ou celles retirees depuis 'depuis')."""
     filtre = {"retiree_le": {"$gte": depuis}} if depuis else {"retiree_le": {"$exists": True}}
-    n = 0
+    n, cles = 0, []
     for a in db.annonces.find(filtre, {"cle": 1}):
+        cles.append(a["cle"])
         try:
             client.delete(index=INDEX, id=a["cle"])
             n += 1
         except NotFoundError:  # deja absente de l'index
             pass
+    pieces.retirer_pieces(client, cles)  # et le texte de leurs fichiers
     return n
 
 
@@ -155,6 +158,11 @@ def main():
     if verrou is None:
         raise SystemExit("Une autre instance de l'indexation continue tourne deja sur ce PC.")
     logging.info("Indexation continue : un passage toutes les %d min (Ctrl+C pour arreter).", args.intervalle)
+    # En fond : lecture du texte des fichiers telecharges (avis, PV, DCE), les plus recents d'abord
+    arret_texte = threading.Event()
+    threading.Thread(target=pieces.boucle, args=(db, client, arret_texte), daemon=True,
+                     name="lecture-texte").start()
+    logging.info("Lecture du texte des fichiers demarree en fond.")
     dernier = datetime.now(timezone.utc)
     while True:
         time.sleep(args.intervalle * 60)
