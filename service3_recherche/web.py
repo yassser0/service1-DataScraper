@@ -28,6 +28,7 @@ from service1_collecte.export_excel import ajouter_feuille
 from service2_documents.stockage import RACINE, chemin_de
 from service3_recherche.chercher import avec_syntaxe, construire_requete
 from service3_recherche.connexion import INDEX, connecter
+from service3_recherche.pieces import extraits_par_annonce
 
 routeur = APIRouter()
 DEBUT_SURLIGNE, FIN_SURLIGNE = "", ""  # reperes invisibles, remplaces par <mark> dans la page
@@ -70,7 +71,7 @@ def fichiers_de(cles: list) -> dict:
 
 def requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
                limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, debut=0, taille=PAR_PAGE,
-               objet=False, tolerance=False):
+               objet=False, tolerance=False, cles_documents=None):
     """Les parametres de la page -> la requete OpenSearch (la meme pour l'ecran et les exports)."""
     return construire_requete(
         q, type, depuis or None, None, acheteur or None, avec_dce, taille, reference or None,
@@ -78,7 +79,7 @@ def requete_de(q, type, reference, lieu, acheteur, procedure, estimation_min, es
         limite_avant or None, ouvertes, debut=max(0, debut),
         tri=tri if tri in ("pertinence", "recent", "limite") else "pertinence",
         balises=(DEBUT_SURLIGNE, FIN_SURLIGNE), comptes_toutes_categories=True,
-        objet_seulement=objet, tolerance=tolerance)
+        objet_seulement=objet, tolerance=tolerance, cles_documents=cles_documents)
 
 
 def recherche_precise(q, *args, **kwargs):
@@ -93,17 +94,31 @@ def recherche_precise(q, *args, **kwargs):
     return requete_de(q, *args, **kwargs, tolerance=True), True
 
 
+def dans_les_documents(q: str, type, documents: bool, objet: bool) -> dict:
+    """Annonces dont les fichiers contiennent les mots (case "Chercher aussi dans les documents").
+    Une panne de l'index des pieces n'empeche jamais la recherche normale."""
+    if not documents or objet or not q.strip():
+        return {}
+    try:
+        return extraits_par_annonce(client(), q, type, balises=(DEBUT_SURLIGNE, FIN_SURLIGNE))
+    except HTTPException:
+        raise
+    except Exception:
+        return {}
+
+
 @routeur.get("/api/recherche")
 def api_recherche(q: str = "", type: Optional[List[str]] = Query(None), reference: str = "",
                   lieu: str = "", acheteur: str = "", procedure: str = "",
                   estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
                   limite_apres: str = "", limite_avant: str = "", depuis: str = "",
                   ouvertes: bool = False, avec_dce: bool = False,
-                  tri: str = "pertinence", debut: int = 0, objet: bool = False):
+                  tri: str = "pertinence", debut: int = 0, objet: bool = False, documents: bool = False):
     try:
+        trouves = dans_les_documents(q, type, documents, objet)
         requete, approchant = recherche_precise(q, type, reference, lieu, acheteur, procedure, estimation_min,
                                                 estimation_max, limite_apres, limite_avant, depuis, ouvertes,
-                                                avec_dce, tri, debut, objet=objet)
+                                                avec_dce, tri, debut, objet=objet, cles_documents=list(trouves))
         reponse = client().search(index=INDEX, body=requete)
     except HTTPException:
         raise
@@ -123,11 +138,14 @@ def api_recherche(q: str = "", type: Optional[List[str]] = Query(None), referenc
             "procedure": a.get("procedure"), "estimation": a.get("estimation"),
             "date_limite": a.get("date_limite"), "detectee": a.get("premiere_vue"),
             "lien": a.get("lien"), "fichiers": fichiers.get(a.get("cle"), []),
+            "documents": trouves.get(a.get("cle"), {}).get("extraits", []),
+            "documents_total": trouves.get(a.get("cle"), {}).get("fichiers", 0),
         })
     return {
         "total": reponse["hits"]["total"]["value"], "ms": reponse["took"],
         "par_type": {b["key"]: b["doc_count"] for b in reponse["aggregations"]["par_type"]["buckets"]},
         "debut": debut, "par_page": PAR_PAGE, "resultats": resultats, "approchant": approchant,
+        "annonces_par_documents": len(trouves),
     }
 
 
@@ -171,10 +189,12 @@ def api_recherche_csv(q: str = "", type: Optional[List[str]] = Query(None), refe
                       estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
                       limite_apres: str = "", limite_avant: str = "", depuis: str = "",
                       ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence",
-                      objet: bool = False):
+                      objet: bool = False, documents: bool = False):
     """TOUS les resultats de la recherche (pas seulement les 20 affiches), en CSV pour Excel."""
+    trouves = dans_les_documents(q, type, documents, objet)
     requete, _ = recherche_precise(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-                                   limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, objet=objet)
+                                   limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, objet=objet,
+                                   cles_documents=list(trouves))
     sortie = io.StringIO()
     ecrivain = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     ecrivain.writerow(COLONNES_CSV)
@@ -223,11 +243,13 @@ def api_recherche_xlsx(q: str = "", type: Optional[List[str]] = Query(None), ref
                        estimation_min: Optional[float] = None, estimation_max: Optional[float] = None,
                        limite_apres: str = "", limite_avant: str = "", depuis: str = "",
                        ouvertes: bool = False, avec_dce: bool = False, tri: str = "pertinence",
-                       objet: bool = False):
+                       objet: bool = False, documents: bool = False):
     """TOUS les resultats en Excel, exactement au format des exports du service 1
     (nouveautes_AO_....xlsx) : une feuille par categorie, memes colonnes, meme mise en forme."""
+    trouves = dans_les_documents(q, type, documents, objet)
     requete, _ = recherche_precise(q, type, reference, lieu, acheteur, procedure, estimation_min, estimation_max,
-                                   limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, objet=objet)
+                                   limite_apres, limite_avant, depuis, ouvertes, avec_dce, tri, objet=objet,
+                                   cles_documents=list(trouves))
     par_categorie = {}
     try:
         for a in toutes_les_annonces(requete):

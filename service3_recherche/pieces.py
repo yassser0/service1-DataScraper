@@ -146,14 +146,56 @@ def construire_requete_pieces(texte: str, types=None, taille: int = 20, debut: i
     return {
         "size": taille, "from": debut, "track_total_hits": True,
         "_source": {"excludes": ["texte"]},  # le texte entier est trop gros : seulement les extraits
-        "query": {"bool": {"must": [{"multi_match": {"query": texte, "fields": ["texte", "texte.arabe", "piece^2"],
-                                                     "type": "cross_fields", "operator": "and"}}],
-                           "filter": filtres}},
+        "query": {"bool": {"must": [requete_texte_pieces(texte)], "filter": filtres}},
         "highlight": {"pre_tags": ["«"], "post_tags": ["»"],
                       "fields": {"texte": {"fragment_size": 160, "number_of_fragments": 2},
                                  "texte.arabe": {"fragment_size": 160, "number_of_fragments": 2}}},
         "aggs": {"annonces": {"cardinality": {"field": "annonce_cle"}}},
     }
+
+
+def requete_texte_pieces(texte: str) -> dict:
+    """La partie "mots" de la recherche dans les pieces : tous les mots exiges ;
+    avec des guillemets ou un -mot, la meme syntaxe que la recherche des annonces."""
+    champs = ["texte", "texte.arabe", "piece^2"]
+    if '"' in texte or any(m.startswith("-") and len(m) > 1 for m in texte.split()):
+        return {"simple_query_string": {"query": texte, "fields": champs, "default_operator": "and",
+                                        "flags": "PHRASE|NOT|PRECEDENCE|WHITESPACE|AND|OR"}}
+    return {"multi_match": {"query": texte, "fields": champs, "type": "cross_fields", "operator": "and"}}
+
+
+def extraits_par_annonce(client, texte: str, types=None, balises=("«", "»"), annonces_max: int = 500) -> dict:
+    """Pour la page web : {cle d'annonce: {"score": ..., "extraits": [2 meilleures pieces avec extraits]}},
+    les annonces dont les FICHIERS contiennent les mots. Vide si l'index des pieces n'existe pas encore."""
+    if not texte.strip() or not client.indices.exists(index=INDEX_PIECES):
+        return {}
+    filtres = [{"term": {"statut": "ok"}}]
+    if types:
+        filtres.append({"terms": {"type": [t.upper() for t in types]}})
+    surlignage = {"pre_tags": [balises[0]], "post_tags": [balises[1]],
+                  "fields": {"texte": {"fragment_size": 180, "number_of_fragments": 1},
+                             "texte.arabe": {"fragment_size": 180, "number_of_fragments": 1}}}
+    corps = {
+        "size": 0,
+        "query": {"bool": {"must": [requete_texte_pieces(texte)], "filter": filtres}},
+        "aggs": {"par_annonce": {
+            "terms": {"field": "annonce_cle", "size": annonces_max, "order": {"meilleur": "desc"}},
+            "aggs": {"meilleur": {"max": {"script": {"source": "_score"}}},
+                     "pieces": {"top_hits": {"size": 2, "highlight": surlignage,
+                                             "_source": {"includes": ["piece", "fichier", "document_id", "nb_pages"]}}}},
+        }},
+    }
+    reponse = client.search(index=INDEX_PIECES, body=corps)
+    resultat = {}
+    for b in reponse["aggregations"]["par_annonce"]["buckets"]:
+        extraits = []
+        for h in b["pieces"]["hits"]["hits"]:
+            s, surligne = h["_source"], h.get("highlight", {})
+            extraits.append({"piece": s["piece"], "fichier": s["fichier"], "document_id": s["document_id"],
+                             "nb_pages": s.get("nb_pages"),
+                             "extrait": (surligne.get("texte") or surligne.get("texte.arabe") or [""])[0]})
+        resultat[b["key"]] = {"score": b["meilleur"]["value"], "fichiers": b["doc_count"], "extraits": extraits}
+    return resultat
 
 
 def bilan(db) -> dict:

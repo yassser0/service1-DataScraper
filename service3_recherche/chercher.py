@@ -43,13 +43,15 @@ def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
                        limite_apres=None, limite_avant=None, ouvertes=False,
                        debut=0, tri="pertinence", balises=("«", "»"),
                        comptes_toutes_categories=False, tolerance=False,
-                       objet_seulement=False) -> dict:
+                       objet_seulement=False, cles_documents=None) -> dict:
     """La requete OpenSearch (separee de l'affichage pour pouvoir la tester et la reutiliser
     plus tard dans l'application web). Chaque filtre correspond a une colonne de l'Excel.
     tri : "pertinence" (defaut), "recent" (detectees en dernier) ou "limite" (date limite
     la plus proche d'abord). debut : pour afficher les resultats suivants.
     tolerance : accepter une faute de frappe par mot (a utiliser si la recherche exacte ne
-    trouve rien, voir chercher_avec_repli). objet_seulement : chercher seulement dans l'objet."""
+    trouve rien, voir chercher_avec_repli). objet_seulement : chercher seulement dans l'objet.
+    cles_documents : annonces dont les FICHIERS contiennent les mots (recherche dans les documents) ;
+    elles sont ajoutees aux resultats, apres celles dont l'annonce elle-meme contient les mots."""
     filtres = []
     filtre_types = {"terms": {"type": [t.upper() for t in types]}} if types else None
     # Reference : tous les morceaux tapes (ex. "45/2026" -> 45 et 2026) doivent y etre
@@ -118,6 +120,11 @@ def construire_requete(texte: str = "", types=None, depuis=None, jusqu=None,
     else:
         recherche = {"match_all": {}}
         ordre = [{"premiere_vue": "desc"}]
+    if cles_documents and texte.strip():
+        recherche = {"bool": {"should": [
+            recherche,
+            {"constant_score": {"filter": {"terms": {"cle": list(cles_documents)}}, "boost": 0.5}},
+        ], "minimum_should_match": 1}}
     if tri == "recent":
         ordre = [{"premiere_vue": "desc"}]
     elif tri == "limite":

@@ -89,6 +89,15 @@
   dl.infos dt { color:var(--gris); }
   dl.infos dd { margin:0; }
   .montant { font-weight:600; }
+  .docs { margin:12px 0 0; padding:8px 12px; border-left:3px solid var(--acier); background:#E6EFF0;
+          border-radius:0 4px 4px 0; max-width:80ch; font-size:14.5px; }
+  .docs h3 { margin:0 0 4px; font-size:14px; font-weight:600; color:var(--acier); }
+  .docs ol { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+  .docs .nom { font-weight:600; }
+  .docs .nom a { color:var(--encre); }
+  .docs small { color:var(--gris); }
+  .docs .extrait { display:block; color:var(--encre); }
+  .docs .plus { margin:4px 0 0; color:var(--gris); font-size:13.5px; }
   .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
   .actions a { display:inline-flex; gap:6px; align-items:baseline; padding:4px 10px; border:1px solid var(--trait);
     border-radius:4px; background:var(--plan); text-decoration:none; font-size:14px; color:var(--encre); }
@@ -136,6 +145,8 @@
     <label class="bascule"><input type="checkbox" id="ouvertes"> Encore ouverts</label>
     <label class="bascule"><input type="checkbox" id="avec_dce"> Avec DCE</label>
     <label class="bascule"><input type="checkbox" id="objet"> Seulement dans l'objet</label>
+    <label class="bascule" title="Cherche aussi dans le texte des fichiers : CPS, règlement de consultation, bordereau des prix, PV…">
+      <input type="checkbox" id="documents"> Aussi dans les documents</label>
     <label class="bascule">Trier
       <select id="tri">
         <option value="pertinence">par pertinence</option>
@@ -185,6 +196,7 @@ function parametres() {
   if ($("ouvertes").checked) p.set("ouvertes", "true");
   if ($("avec_dce").checked) p.set("avec_dce", "true");
   if ($("objet").checked) p.set("objet", "true");
+  if ($("documents").checked && !$("objet").checked) p.set("documents", "true");
   if ($("tri").value !== "pertinence") p.set("tri", $("tri").value);
   CHAMPS.forEach(c => { if ($(c).value.trim()) p.set(c, $(c).value.trim()); });
   return p;
@@ -197,6 +209,8 @@ function lireAdresse() {
   $("ouvertes").checked = p.get("ouvertes") === "true";
   $("avec_dce").checked = p.get("avec_dce") === "true";
   $("objet").checked = p.get("objet") === "true";
+  $("documents").checked = p.get("documents") === "true";
+  accorder();
   $("tri").value = p.get("tri") || "pertinence";
   let filtres = false;
   CHAMPS.forEach(c => { $(c).value = p.get(c) || ""; filtres = filtres || !!p.get(c); });
@@ -239,9 +253,23 @@ function fiche(r) {
         <span class="vue">détectée le ${jourDetecte(r.detectee)}</span></div>
       <p class="objet" dir="auto">${surligne(r.objet)}</p>
       <dl class="infos">${infos}</dl>
+      ${documents(r)}
       <div class="actions">${fichiers}
         ${r.lien ? `<a class="portail" href="${esc(r.lien)}" target="_blank" rel="noopener">Voir sur le portail</a>` : ""}</div>
     </div></li>`;
+}
+
+function documents(r) {
+  if (!r.documents || !r.documents.length) return "";
+  const lignes = r.documents.map(d => {
+    const dans = d.piece !== d.fichier ? ` <small>dans ${esc(d.fichier)}</small>` : "";
+    const pages = d.nb_pages ? ` <small>${d.nb_pages} p.</small>` : "";
+    return `<li><span class="nom"><a href="/fichier/${esc(d.document_id)}" download title="Télécharger ${esc(d.fichier)}">${esc(d.piece.split("/").pop())}</a></span>${dans}${pages}
+      <span class="extrait" dir="auto">… ${surligne(d.extrait)} …</span></li>`;
+  }).join("");
+  const autres = r.documents_total > r.documents.length
+    ? `<p class="plus">et ${r.documents_total - r.documents.length} autre${r.documents_total - r.documents.length > 1 ? "s" : ""} fichier${r.documents_total - r.documents.length > 1 ? "s" : ""} de ce dossier</p>` : "";
+  return `<div class="docs"><h3>Dans les documents</h3><ol>${lignes}</ol>${autres}</div>`;
 }
 
 async function chercher(suite = false) {
@@ -260,7 +288,8 @@ async function chercher(suite = false) {
     const sansCritere = !p.get("q") && [...p.keys()].filter(k => k !== "debut" && k !== "tri").length === 0;
     $("compte").innerHTML = sansCritere
       ? `Les dernières annonces détectées, sur <b>${d.total.toLocaleString("fr-FR")}</b> au total`
-      : `<b>${d.total.toLocaleString("fr-FR")}</b> marché${d.total > 1 ? "s" : ""} trouvé${d.total > 1 ? "s" : ""} en ${d.ms} ms`;
+      : `<b>${d.total.toLocaleString("fr-FR")}</b> marché${d.total > 1 ? "s" : ""} trouvé${d.total > 1 ? "s" : ""} en ${d.ms} ms`
+        + (d.annonces_par_documents ? `, dont des documents de ${d.annonces_par_documents.toLocaleString("fr-FR")} annonce${d.annonces_par_documents > 1 ? "s" : ""}` : "");
     const avecDebut = new URLSearchParams(p); avecDebut.delete("debut");
     $("csv").href = "/api/recherche.xlsx?" + avecDebut;
     $("csv").hidden = d.total === 0;
@@ -285,7 +314,12 @@ const plusTard = () => { clearTimeout(minuteur); minuteur = setTimeout(() => che
 $("formulaire").addEventListener("submit", e => { e.preventDefault(); chercher(); });
 $("q").addEventListener("input", plusTard);
 $("categories").addEventListener("change", e => { e.target.checked ? types.add(e.target.value) : types.delete(e.target.value); chercher(); });
-["ouvertes", "avec_dce", "objet", "tri"].forEach(id => $(id).addEventListener("change", () => chercher()));
+["ouvertes", "avec_dce", "objet", "documents", "tri"].forEach(id => $(id).addEventListener("change", () => { accorder(); chercher(); }));
+// "Seulement dans l'objet" et "Aussi dans les documents" sont contradictoires : l'un desactive l'autre
+function accorder() {
+  $("documents").disabled = $("objet").checked;
+  $("objet").disabled = $("documents").checked;
+}
 CHAMPS.forEach(c => $(c).addEventListener("input", plusTard));
 $("effacer").addEventListener("click", () => { CHAMPS.forEach(c => $(c).value = ""); chercher(); });
 $("encore").addEventListener("click", () => chercher(true));
