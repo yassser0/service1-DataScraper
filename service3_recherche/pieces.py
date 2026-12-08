@@ -46,6 +46,8 @@ REGLAGES_PIECES = {
             "texte": {"type": "text", "analyzer": "francais",
                       "fields": {"arabe": {"type": "text", "analyzer": "arabe"}}},
             "lu_le": {"type": "date"},
+            "ocr": {"type": "keyword"},              # passee a l'OCR : ok, vide, absent, erreur, trop_gros
+            "ocr_le": {"type": "date"},
         },
     },
 }
@@ -57,6 +59,9 @@ def creer_index_pieces(client, recreer: bool = False) -> bool:
     if not client.indices.exists(index=INDEX_PIECES):
         client.indices.create(index=INDEX_PIECES, body=REGLAGES_PIECES)
         return True
+    # index deja cree avant l'OCR : on lui ajoute les nouveaux champs (sans rien effacer)
+    client.indices.put_mapping(index=INDEX_PIECES, body={"properties": {
+        k: REGLAGES_PIECES["mappings"]["properties"][k] for k in ("ocr", "ocr_le")}})
     return False
 
 
@@ -117,11 +122,17 @@ def passage(db, client, limite: int = PAR_PASSAGE) -> int:
 
 
 def boucle(db, client, arret):
-    """En fond dans le service 3 : lit les fichiers au fur et a mesure (arret : threading.Event)."""
+    """En fond dans le service 3 : lit les fichiers au fur et a mesure (arret : threading.Event).
+    Quand il n'y a plus rien a lire normalement, les pieces scannees passent a l'OCR, une a la fois."""
+    from service3_recherche import ocr
     creer_index_pieces(client)
+    ocr_ok, message = ocr.verifier()
+    logging.info("OCR des PDF scannes : %s", ("actif - " if ocr_ok else "NON DISPONIBLE - ") + message)
     while not arret.is_set():
         try:
             lus = passage(db, client)
+            if not lus and ocr_ok:  # priorite a la lecture normale (rapide) ; l'OCR (lent) ensuite
+                lus = ocr.passage(db, client)
         except Exception as erreur:  # OpenSearch ou MongoDB indisponible un instant
             logging.error("Texte : passage en echec (%r), nouvel essai dans 1 min", erreur)
             lus = 0
@@ -251,7 +262,11 @@ def main():
         print(f"\nFichiers telecharges : {b['fichiers']} - lus : {b['lus']} - reste a lire : {b['restants']}"
               + (f" - absents du disque : {b['absents']}" if b["absents"] else ""))
         print(f"Fichiers avec du texte : {b['avec_texte']} - pieces lues : {b['pieces_lues']} sur {b['pieces']}"
-              f" (scannees, a lire plus tard par OCR : {b['pieces_scannees']})")
+              f" (scannees encore sans texte : {b['pieces_scannees']})")
+        from service3_recherche import ocr
+        o = ocr.bilan(client)
+        print(f"OCR : {o['faites']} piece(s) passee(s) - {o['avec_texte']} avec du texte trouve - "
+              f"reste a lire : {o['restantes']}  [{ocr.verifier()[1]}]")
         return
     if not args.texte.strip():
         ap.error('donner des mots a chercher, ex. : python -m service3_recherche.pieces "bitume"')

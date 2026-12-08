@@ -94,9 +94,13 @@ lancer_controle_soir.bat    contrôle du service 2 envoyé sur Telegram (tâche 
    ```
    pip install -r requirements.txt
    ```
-3. Configuration : copier `.env.example` en `.env` et le remplir. **Le `.env` ne va jamais sur
+3. **Tesseract** (OCR des PDF scannés), sur le PC serveur seulement, une fois : installateur Windows
+   https://github.com/UB-Mannheim/tesseract/wiki, cocher **Arabic** et **French** dans
+   « Additional language data », garder `C:\Program Files\Tesseract-OCR`. Vérifier avec
+   `python -m service3_recherche.ocr --verifier`. Sans Tesseract, tout marche sauf l'OCR.
+4. Configuration : copier `.env.example` en `.env` et le remplir. **Le `.env` ne va jamais sur
    GitHub** (il contient le jeton Telegram et l'identité de retrait des DCE).
-4. Tâches planifiées Windows (à adapter au chemin du projet), puis dans le Planificateur,
+5. Tâches planifiées Windows (à adapter au chemin du projet), puis dans le Planificateur,
    cocher « Exécuter même si l'utilisateur n'est pas connecté » :
    ```
    schtasks /Create /TN "Scraping marches publics" /TR "C:\service1-DataScraper\lancer_scraping.bat" /SC DAILY /ST 07:30
@@ -104,6 +108,19 @@ lancer_controle_soir.bat    contrôle du service 2 envoyé sur Telegram (tâche 
    schtasks /Create /TN "Surveillance services" /TR "C:\service1-DataScraper\lancer_surveillance.bat" /SC MINUTE /MO 10
    schtasks /Create /TN "Controle service 2" /TR "C:\service1-DataScraper\lancer_controle_soir.bat" /SC DAILY /ST 23:30
    ```
+
+## Gestion de tous les services en un fichier
+
+Double-cliquer sur **`gestion.bat`** (ou `gestion.bat demarrer|arreter|maj|etat`) :
+
+| Choix | Effet |
+|---|---|
+| 1 Démarrer tout | OpenSearch (Docker), services 1, 2, 3 (tâches planifiées), tableau de bord |
+| 2 Arrêter tout | arrête les 3 services et le tableau de bord (OpenSearch reste allumé) |
+| 3 Mettre à jour | arrêter, `git pull`, bibliothèques, redémarrer, bilan de santé |
+| 4 État | bilan de santé et programmes en cours |
+
+Les `lancer_*.bat` restent utilisés par les tâches planifiées : un par service.
 
 ## Commandes utiles
 
@@ -121,6 +138,8 @@ Toutes les commandes se lancent depuis la racine du projet.
 | `python -m service2_documents.file_documents --reessayer-echecs` | Remet en file les fichiers en échec ou abandonnés |
 | `python -m service1_collecte.export_jour --jour jj/mm/aaaa` | Refait l'export Excel d'un jour |
 | `python -m commun.notification --excels AAAA-MM-JJ` | Renvoie les Excel d'un jour sur Telegram |
+| `python -m service3_recherche.pieces --bilan` | Lecture du texte des fichiers : avancement, OCR compris |
+| `python -m service3_recherche.ocr --lire 3` | OCR de 3 pièces scannées maintenant (test) |
 | `schtasks /End /TN "Service 2 documents"` puis `schtasks /Run /TN "Service 2 documents"` | Redémarrer le service 2 lancé par la tâche planifiée |
 
 ### Anciennes commandes (avant le rangement du 07/12/2026)
@@ -162,4 +181,6 @@ Toutes les commandes se lancent depuis la racine du projet.
   avec au plus 4 connexions simultanées et des pauses. Un blocage (403/429) met en pause 30 min.
 - Chaque DCE téléchargé enregistre un **retrait** au nom de l'identité du `.env`.
 - PV, RD, DR, RA : la date de mise en ligne est déduite de la date affichée (− 1095 jours).
+- OCR : seules les 20 premières pages d'un scan sont lues ; l'écriture manuscrite et les tampons
+  sont mal reconnus. Les anciens formats `.doc`, `.xls`, ainsi que `.rar` et `.dwg`, ne sont pas lus.
 - Un changement de structure du portail peut casser la collecte (voir `outputs/erreurs/`).

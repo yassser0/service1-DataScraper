@@ -9,3 +9,6 @@ uvicorn
 opensearch-py
 pypdf
 python-docx
+pytesseract
+pypdfium2
+pillow

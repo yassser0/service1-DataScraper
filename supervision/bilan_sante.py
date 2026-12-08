@@ -99,6 +99,10 @@ def main():
             controle("Index a jour (toutes les annonces sont cherchables)", s3["retard"] <= etat_s3.RETARD_MAX,
                      f"{s3['index']} dans l'index / {s3['base']} en base",
                      "python -m service3_recherche.indexer")
+        from service3_recherche import ocr
+        ocr_ok, ocr_message = ocr.verifier()
+        controle("Tesseract (OCR des PDF scannes)", ocr_ok, ocr_message,
+                 "installer Tesseract : https://github.com/UB-Mannheim/tesseract/wiki (cocher Arabic et French)")
         controle("Pas d'erreur d'indexation", not s3["erreur_indexation"],
                  (s3["erreur_indexation"] or "")[:100], "voir outputs\\journal_service3.log")
 
