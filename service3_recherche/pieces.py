@@ -203,7 +203,9 @@ def main():
         dans = f"  (dans {s['fichier']})" if s["piece"] != s["fichier"] else ""
         print(f"{i:>2}. [{s['type']}] {s['reference']}   {s['piece']}{dans}"
               + (f"   {s['nb_pages']} pages" if s.get("nb_pages") else ""))
-        for extrait in h.get("highlight", {}).get("texte", []) + h.get("highlight", {}).get("texte.arabe", []):
+        surligne = h.get("highlight", {})
+        # le texte est analyse en francais ET en arabe : on n'affiche qu'une des deux series d'extraits
+        for extrait in surligne.get("texte") or surligne.get("texte.arabe") or []:
             print(f"      … {extrait} …")
         print()
 
