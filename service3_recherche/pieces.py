@@ -10,6 +10,7 @@ Lancement :
     python -m service3_recherche.pieces --bilan                      combien de fichiers sont lus
     python -m service3_recherche.pieces --extraire 20                lire 20 fichiers maintenant (test)
 """
+import sys
 import argparse
 import copy
 import logging
@@ -250,6 +251,8 @@ def main():
     ap.add_argument("--bilan", action="store_true", help="avancement de la lecture des fichiers")
     ap.add_argument("--extraire", type=int, metavar="N", help="lire N fichiers maintenant (test)")
     args = ap.parse_args()
+    # affichage sans plantage quand la sortie passe dans | Select-String (cp1252 sous Windows)
+    sys.stdout.reconfigure(errors="replace")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("opensearch").setLevel(logging.WARNING)
     db, client = connecter_mongo(), connecter()

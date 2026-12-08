@@ -17,6 +17,7 @@ Lancement :
     python -m service3_recherche.ocr --bilan         combien de pieces scannees, combien deja lues par OCR
     python -m service3_recherche.ocr --lire 3        lire 3 pieces scannees maintenant (test)
 """
+import sys
 import argparse
 import io
 import logging
@@ -225,6 +226,8 @@ def main():
     ap.add_argument("--bilan", action="store_true")
     ap.add_argument("--lire", type=int, metavar="N", help="lire N pieces scannees maintenant (test)")
     args = ap.parse_args()
+    # affichage sans plantage quand la sortie passe dans | Select-String (cp1252 sous Windows)
+    sys.stdout.reconfigure(errors="replace")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("opensearch").setLevel(logging.WARNING)
 

@@ -16,6 +16,7 @@ recommence en tolerant une faute de frappe par mot (resultats "approchants").
 Syntaxe :  "route provinciale"  -> ces mots dans cet ordre
            travaux -entretien   -> sans le mot "entretien"
 """
+import sys
 import argparse
 import re
 from datetime import datetime
@@ -212,6 +213,8 @@ def main():
     parser.add_argument("--nombre", type=int, default=10, help="nombre de resultats affiches")
     parser.add_argument("--objet", action="store_true", help="chercher seulement dans l'objet")
     args = parser.parse_args()
+    # affichage sans plantage quand la sortie passe dans | Select-String (cp1252 sous Windows)
+    sys.stdout.reconfigure(errors="replace")
 
     reponse, approchant = chercher_avec_repli(
         connecter(), INDEX, texte=args.texte, types=args.type, depuis=args.depuis, jusqu=args.jusqu,
