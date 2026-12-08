@@ -20,11 +20,11 @@ Securites (une annonce ne doit jamais etre cachee par erreur) :
     portail qui a un probleme -> on ne marque rien ;
   - une annonce retiree est relue une fois par jour pendant 7 jours : si elle reapparait,
     elle est remise automatiquement ;
-  - on peut la remettre a la main : --remettre <reference>.
+  - on peut la remettre a la main : --remettre <numero de consultation> (ex. 1069410).
 
 Lancement a la main :  python -m service2_documents.retraits                      (un passage)
                        python -m service2_documents.retraits --liste              (annonces retirees)
-                       python -m service2_documents.retraits --remettre 41/SUP/BM/2026
+                       python -m service2_documents.retraits --remettre 1069410
 """
 import argparse
 import logging
@@ -197,29 +197,40 @@ def passage(session, db, limite: int = MAX_PAR_PASSAGE) -> dict:
     return bilan
 
 
-def remettre(db, reference: str) -> int:
-    """Remet a la main les annonces retirees qui ont cette reference. Retourne le nombre remis."""
-    r = db.annonces.update_many({"reference": reference, "retiree_le": {"$exists": True}},
-                                {"$set": {"remise_le": maintenant(), "verif_retrait_le": maintenant()},
-                                 "$unset": {"retiree_le": "", "remplacee_par": "", "absente_le": ""}})
-    return r.modified_count
+def remettre(db, identifiant: str):
+    """Remet a la main UNE annonce retiree, designee par son numero de consultation (le nombre
+    "refConsultation=..." de son lien). Avec une reference (ex. 12/AM/2026), on ne remet que si
+    une seule annonce retiree la porte : sinon on affiche les choix, pour ne pas en remettre trop.
+    Retourne (nombre remis, message)."""
+    retirees = list(db.annonces.find({"retiree_le": {"$exists": True},
+                                      "$or": [{"ref_consultation": identifiant}, {"reference": identifiant}]}))
+    if not retirees:
+        return 0, "Aucune annonce retiree avec ce numero ou cette reference."
+    if len(retirees) > 1:
+        choix = "\n".join(f"  {a['ref_consultation']}  {a['type']} {a['reference']}  {a.get('lien')}" for a in retirees)
+        return 0, (f"{len(retirees)} annonces retirees correspondent : relancer avec le numero de "
+                   f"consultation de celle a remettre :\n{choix}")
+    a = retirees[0]
+    db.annonces.update_one({"cle": a["cle"]},
+                           {"$set": {"remise_le": maintenant(), "verif_retrait_le": maintenant()},
+                            "$unset": {"retiree_le": "", "remplacee_par": "", "absente_le": ""}})
+    return 1, f"{a['type']} {a['reference']} ({a['ref_consultation']}) remise : cherchable dans 2 minutes."
 
 
 def main():
     parser = argparse.ArgumentParser(description="Detecte les annonces retirees du portail")
     parser.add_argument("--limite", type=int, default=MAX_PAR_PASSAGE)
     parser.add_argument("--liste", action="store_true", help="afficher les annonces deja retirees")
-    parser.add_argument("--remettre", metavar="REFERENCE", help="remettre a la main une annonce marquee retiree")
+    parser.add_argument("--remettre", metavar="NUMERO",
+                        help="remettre a la main une annonce retiree (numero de consultation, ex. 1069410)")
     args = parser.parse_args()
     db = connecter()
     if args.remettre:
-        n = remettre(db, args.remettre)
-        print(f"{n} annonce(s) remise(s) : elles redeviennent cherchables dans 2 minutes."
-              if n else "Aucune annonce retiree avec cette reference.")
+        print(remettre(db, args.remettre)[1])
         return
     if args.liste:
         for a in db.annonces.find({"retiree_le": {"$exists": True}}).sort("retiree_le", -1):
-            print(f"{utc(a['retiree_le']).astimezone():%d/%m %H:%M}  {a['type']} {a['reference']}"
+            print(f"{utc(a['retiree_le']).astimezone():%d/%m %H:%M}  {a['ref_consultation']}  {a['type']} {a['reference']}"
                   + (f"  (remplacee par une republication)" if a.get("remplacee_par") else "")
                   + f"\n      {a.get('lien')}")
         return
